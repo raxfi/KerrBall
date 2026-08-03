@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+project(rsp)
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIGURATION>")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIGURATION>")
+
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/SDL" "${CMAKE_CURRENT_BINARY_DIR}/SDL_build" EXCLUDE_FROM_ALL)
+
+add_executable(rsp main.c)
+
+target_link_libraries(rsp PRIVATE SDL3::SDL3)

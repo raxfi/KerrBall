@@ -7,6 +7,7 @@
 #include "SDL3/SDL_video.h"
 #include <SDL3/SDL.h>
 #include <math.h>
+#include <pthread.h>
 
 #include "constants.h"
 
@@ -15,7 +16,7 @@
 
 #define MAX_TRAIL_POINTS 100000
 
-#define MOUSE_WHEEL 0
+#define MOUSE_WHEEL 1
 
 typedef struct {
     double x;
@@ -52,6 +53,11 @@ typedef struct {
     size_t head;
     size_t count;
 } OrbitTrail;
+
+typedef struct {
+    Planet* planet;
+    Player* player;
+} SharedData;
 
 Vec2 world_to_screen(Vec2 world_pos, Camera cam, Vec2 screen_size) {
     Vec2 screen_pos;
@@ -147,6 +153,8 @@ void record_orbit(OrbitTrail* trail, Vec2 player_pos) {
     }
 }
 
+void* physics(void* arg) { return NULL; }
+
 int main(int argc, char* argv[]) {
     if (!SDL_Init(SDL_INIT_VIDEO))
         return EXIT_FAILURE;
@@ -155,7 +163,7 @@ int main(int argc, char* argv[]) {
 
     SDL_Window* pwindow;
     SDL_Renderer* prenderer;
-    SDL_CreateWindowAndRenderer("Ratti Space Program", screen_size.x,
+    SDL_CreateWindowAndRenderer("Black Hole Simulator", screen_size.x,
                                 screen_size.y, SDL_WINDOW_MAXIMIZED, &pwindow,
                                 &prenderer);
 
@@ -168,20 +176,23 @@ int main(int argc, char* argv[]) {
     SDL_SetRenderVSync(prenderer, SDL_RENDERER_VSYNC_ADAPTIVE);
 
     Camera cam = {{0, 0}, 1.5f};
-    cam.zoom = 0.000012f;
+    cam.zoom = 0.000001f;
 
     SDL_Event event;
 
     float prfx = 0.1f;
-    Player player = {{-SOL * prfx, -(double)10000}, {2, 2}, {SOL * prfx, 0}};
+    Player player = {{-SOL * 100, -(double)50000000}, {2, 2}, {SOL, 0}};
 
     double delta_t = 0;
 
-    Planet earth = {{0, 0}, (double)EARTH_RADIUS, NEWTON_GRAVITY * SOLAR_MASS};
+    double mass = 100000 * SOLAR_MASS;
+    double schwarzschild = 2 * NEWTON_GRAVITY * mass / (SOL * SOL);
+    Planet earth = {{0, 0}, schwarzschild, NEWTON_GRAVITY * mass};
 
     OrbitTrail trail = {.head = 0, .count = 0};
 
     bool running = true;
+    int count;
     while (running) {
         Uint64 start = SDL_GetTicksNS();
 
@@ -218,17 +229,25 @@ int main(int argc, char* argv[]) {
             player.velocity.x += (player.acceleration.x * delta_t);
             player.velocity.y += (player.acceleration.y * delta_t);
 
-            player.pos.x += player.velocity.x * delta_t;
-            player.pos.y += player.velocity.y * delta_t;
+            if (sqrt(vec_magn_squared(player.velocity)) != SOL) {
+                Vec2 vel_normalized = vec_normalize(player.velocity);
+                player.velocity.x = vel_normalized.x * SOL;
+                player.velocity.y = vel_normalized.y * SOL;
+            }
+
+            player.pos.x += player.velocity.x;
+            player.pos.y += player.velocity.y;
 
             // cam.pos = player.pos;
 
             SDL_Log("Player Pos: %f %f", player.pos.x, player.pos.y);
             SDL_Log("Player Acceleration: %f %f", player.acceleration.x,
                     player.acceleration.y);
-            SDL_Log("Player Velocity: %fc %fc", player.velocity.x / SOL,
-                    player.velocity.y / SOL);
+            SDL_Log("Player Velocity: %fc %fc (%fc)", player.velocity.x / SOL,
+                    player.velocity.y / SOL,
+                    sqrt(vec_magn_squared(player.velocity)) / SOL);
             SDL_Log("Zoom: %f", cam.zoom);
+            SDL_Log("%d\n", count++);
         }
 
         // Render Frame

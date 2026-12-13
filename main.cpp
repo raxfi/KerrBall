@@ -1,6 +1,7 @@
 #include <SFML/Graphics.hpp>
 #include <SFML/Graphics/Color.hpp>
 #include <SFML/System/Vector2.hpp>
+#include <algorithm>
 #include <cmath>
 #include <deque>
 #include <iomanip>
@@ -362,8 +363,8 @@ int main_vis() {
 }
 
 int main() {
-    const unsigned int width = 500;
-    const unsigned int height = 500;
+    const unsigned int width = 1000;
+    const unsigned int height = 1000;
 
     sf::Image image({width, height}, sf::Color::Black);
 
@@ -375,7 +376,7 @@ int main() {
     // }
 
     std::vector<Particle> particles =
-        particle_plane(-10, 100, 100, width, height);
+        particle_plane(-25, 10, 10, width, height);
 
     double dt = 0.05;
 
@@ -397,7 +398,20 @@ int main() {
                 p.color = pat ? sf::Color::White : sf::Color(100, 100, 100);
                 break;
             }
+            double sin_th = std::abs(std::sin(s.th));
+            double dt =
+                std::clamp(0.03 * (s.r - schwarzschildRadius), 0.01, 0.3);
+            dt = std::min(dt, std::max(0.05 * sin_th, 0.002));
             s = step(s, dt);
+            if (s.th < 0.0) {
+                s.th = -s.th;
+                s.vth = -s.vth;
+                s.ph += M_PI;
+            } else if (s.th > M_PI) {
+                s.th = 2.0 * M_PI - s.th;
+                s.vth = -s.vth;
+                s.ph += M_PI;
+            }
         }
 
         if (i % 1000 == 0) {

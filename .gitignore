@@ -1,4 +1,6 @@
 build/
 CMakeFiles/
 .clangd
-SDL/
+compile
+compile_commands.json
+.cache/

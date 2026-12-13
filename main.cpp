@@ -1,4 +1,5 @@
 #include <SFML/Graphics.hpp>
+#include <SFML/Graphics/Color.hpp>
 #include <SFML/System/Vector2.hpp>
 #include <cmath>
 #include <deque>
@@ -24,7 +25,7 @@ constexpr double max_r = 100.0;
 constexpr double mass = 1;
 constexpr double schwarzschildRadius = 2 * G * mass / (c * c); // 2
 constexpr double standardGravity = G * mass;
-constexpr float scalingFactor = 20.0; // pixels/m
+constexpr float scalingFactor = 30.0; // pixels/rs
 
 double schwarzschild_metric(double M, double r, double theta,
                             unsigned int index) {
@@ -74,6 +75,12 @@ State operator*(const State& s, double h) {
             s.vt * h, s.vr * h, s.vth * h, s.vph * h};
 }
 
+struct Particle {
+    State s;
+    std::deque<sf::Vector2<double>> trail;
+    sf::Color color;
+};
+
 // Makes use of my terminal emulator's ability to print "[symbol] dot" with the
 // dot above the symbol and similar. May not work for everyone though
 void printState(const State& s) {
@@ -97,15 +104,29 @@ State getDerivative(const State& s) {
     deriv.ph = s.vph;
 
     const double rs = schwarzschildRadius;
+    if (s.r <= rs * 1.001) {
+        return {0, 0, 0, 0, 0, 0, 0, 0};
+    }
+
     const double f = 1 - rs / s.r;
 
-    // completely ignore φ and dφ/dλ for now
+    double sin_th = std::sin(s.th);
+    if (std::abs(sin_th) < 1e-6) {
+        sin_th = (sin_th >= 0.0) ? 1e-6 : -1e-6;
+    }
+
+    double cos_th = std::cos(s.th);
+
     deriv.vt = -rs / (s.r * s.r * f) * s.vt * s.vr;
-    deriv.vr = -rs * f / (2 * s.r * s.r) * s.vt * s.vt +
-               rs / (2 * s.r * s.r * f) * s.vr * s.vr +
-               s.r * f * (s.vth * s.vth + std::sin(s.th) * std::sin(s.th) * 0);
-    deriv.vth = -2 / s.r * s.vr * s.vth + std::sin(s.th) * std::cos(s.th) * 0;
-    deriv.vph = 0;
+    deriv.vr = -rs * f / (2.0 * s.r * s.r) * s.vt * s.vt +
+               rs / (2.0 * s.r * s.r * f) * s.vr * s.vr +
+               s.r * f * (s.vth * s.vth + sin_th * sin_th * s.vph * s.vph);
+
+    deriv.vth = -2.0 / s.r * s.vr * s.vth + sin_th * cos_th * s.vph * s.vph;
+
+    deriv.vph =
+        -2.0 / s.r * s.vr * s.vph - 2.0 * (cos_th / sin_th) * s.vth * s.vph;
+    2.0 * (cos_th / sin_th) * s.vth* s.vph;
 
     return deriv;
 }
@@ -146,28 +167,9 @@ void calculate_ray() {
     }
 }
 
-int main() {
-    sf::RenderWindow window(sf::VideoMode({800, 600}), "KerBall");
-    window.setFramerateLimit(60);
-
-    float render_radius =
-        static_cast<float>(schwarzschildRadius) * scalingFactor;
-
-    sf::CircleShape blackhole(render_radius);
-    blackhole.setOrigin({render_radius, render_radius});
-    blackhole.setFillColor(sf::Color(100, 250, 50));
-
-    float pRadius = 5.0f;
-    sf::CircleShape particle(pRadius);
-    particle.setOrigin({pRadius, pRadius});
-    particle.setFillColor(sf::Color::White);
-
-    const std::size_t maxTrailPoints = 500;
-    std::deque<sf::Vector2<double>> trailHistory;
-    sf::VertexArray trailVertices(sf::PrimitiveType::LineStrip);
-
+std::vector<Particle> particle_distance(double distance) {
     double pos_t = 0;
-    double pos_r = 5;
+    double pos_r = 10;
     double pos_th = 0;
 
     double f = 1.0 - schwarzschildRadius / pos_r;
@@ -178,10 +180,130 @@ int main() {
     double vel_r = -c * std::sqrt(f) * std::cos(alpha);
     double vel_th = (c * std::sin(alpha)) / pos_r;
     double vel_t = get_init_time_vel(f, vel_r, pos_r, vel_th, pos_th, 0.0);
-    sf::Vector2<double> pos = {pos_r * std::cos(pos_th),
-                               pos_r * std::sin(pos_th)};
 
-    State s = {pos_t, pos_r, pos_th, 0, vel_t, vel_r, vel_th, 0};
+    State part1 = {pos_t, pos_r, pos_th, 0, vel_t, vel_r, vel_th, 0};
+
+    std::vector<Particle> particles = {{part1, {}}};
+    return particles;
+}
+
+void printPositions(const std::vector<Particle>& particles) {
+    std::cout << std::fixed << std::setprecision(4);
+    for (std::size_t i = 0; i < particles.size(); ++i) {
+        const State& s = particles[i].s;
+        double x = s.r * std::cos(s.th);
+        double y = s.r * std::sin(s.th);
+
+        std::cout << "Particle " << std::setw(2) << i
+                  << " | r = " << std::setw(8) << s.r
+                  << " | θ = " << std::setw(8) << s.th << " | (x, y) = ("
+                  << std::setw(8) << x << ", " << std::setw(8) << y << ")\n";
+    }
+    std::cout << "\n";
+}
+
+std::vector<Particle> particle_wall(double distance, double size, int amount) {
+    std::vector<Particle> particles;
+    if (amount <= 0)
+        return particles;
+
+    for (int i = 0; i < amount; ++i) {
+        double y =
+            (amount == 1) ? 0.0 : -size / 2.0 + (size * i) / (amount - 1);
+
+        double pos_t = 0.0;
+        double pos_r = std::sqrt(distance * distance + y * y);
+        double pos_th = std::atan2(y, distance);
+
+        double f = 1.0 - schwarzschildRadius / pos_r;
+
+        double vel_r = c * std::sqrt(f) * std::cos(pos_th);
+        double vel_th = -(c * std::sin(pos_th)) / pos_r;
+        double vel_t = get_init_time_vel(f, vel_r, pos_r, vel_th, pos_th, 0.0);
+
+        State s = {pos_t, pos_r, pos_th, 0.0, vel_t, vel_r, vel_th, 0.0};
+        particles.push_back({s, {}});
+    }
+
+    return particles;
+}
+
+std::vector<Particle> particle_plane(double distance, double size_y,
+                                     double size_z, int amount_y,
+                                     int amount_z) {
+    std::vector<Particle> particles;
+    if (amount_z <= 0 || amount_y <= 0)
+        return particles;
+
+    for (int iy = 0; iy < amount_y; ++iy) {
+        double y = (amount_y == 1)
+                       ? 0.0
+                       : -size_y / 2.0 + (size_y * iy) / (amount_y - 1);
+
+        for (int iz = 0; iz < amount_z; ++iz) {
+            double z = (amount_z == 1)
+                           ? 0.0
+                           : -size_z / 2.0 + (size_z * iz) / (amount_z - 1);
+
+            double x = distance;
+            double pos_t = 0.0;
+            double pos_r = std::sqrt(x * x + y * y + z * z);
+            double pos_th = std::acos(z / pos_r);
+            double pos_ph = std::atan2(y, x);
+
+            double f = 1.0 - schwarzschildRadius / pos_r;
+            double sin_th = std::sin(pos_th);
+            double cos_th = std::cos(pos_th);
+            double sin_ph = std::sin(pos_ph);
+            double cos_ph = std::cos(pos_ph);
+
+            double vel_r = c * std::sqrt(f) * sin_th * cos_ph;
+            double vel_th = (c * cos_th * cos_ph) / pos_r;
+            double vel_ph = (-c * sin_ph) / (pos_r * sin_th);
+            double vel_t =
+                get_init_time_vel(f, vel_r, pos_r, vel_th, pos_th, vel_ph);
+
+            State s = {pos_t, pos_r, pos_th, pos_ph,
+                       vel_t, vel_r, vel_th, vel_ph};
+            particles.push_back({s, {}, sf::Color::White});
+        }
+    }
+
+    return particles;
+}
+
+int main_vis() {
+    sf::RenderWindow window(sf::VideoMode({800, 600}), "KerBall");
+    window.setFramerateLimit(60);
+
+    float render_radius =
+        static_cast<float>(schwarzschildRadius) * scalingFactor;
+
+    sf::CircleShape blackhole(render_radius);
+    blackhole.setOrigin({render_radius, render_radius});
+    blackhole.setFillColor(sf::Color(100, 250, 50));
+
+    const std::size_t maxTrailPoints = 500;
+    std::deque<sf::Vector2<double>> trailHistory;
+    sf::VertexArray trailVertices(sf::PrimitiveType::LineStrip);
+
+    double pos_t = 0;
+    double pos_r = 10;
+    double pos_th = 0;
+
+    double f = 1.0 - schwarzschildRadius / pos_r;
+
+    double dist = schwarzschildRadius * 3.0 * std::sqrt(3.0) / 2.0 + 0.001;
+    double alpha = std::asin((dist / pos_r) * std::sqrt(f));
+
+    double vel_r = -c * std::sqrt(f) * std::cos(alpha);
+    double vel_th = (c * std::sin(alpha)) / pos_r;
+    double vel_t = get_init_time_vel(f, vel_r, pos_r, vel_th, pos_th, 0.0);
+
+    State part1 = {pos_t, pos_r, pos_th, 0, vel_t, vel_r, vel_th, 0};
+
+    std::vector<Particle> particles = particle_wall(-10, 15, 1000);
+
     float dt = 0.1;
     while (window.isOpen()) {
         while (const std::optional event = window.pollEvent()) {
@@ -194,58 +316,101 @@ int main() {
             }
         }
 
-        if (trailHistory.empty() ||
-            (pos - trailHistory.back()).length() > 0.05) {
-            trailHistory.push_back(pos);
-            if (trailHistory.size() > maxTrailPoints) {
-                trailHistory.pop_front();
+        for (auto& p : particles) {
+            State& s = p.s;
+            if (s.r > schwarzschildRadius * 1.05 && s.r < max_r) {
+                s = step(s, dt);
+                sf::Vector2<double> pos = {s.r * std::cos(s.th),
+                                           s.r * std::sin(s.th)};
+
+                if (p.trail.empty() || (pos - p.trail.back()).length() > 0.05) {
+                    p.trail.push_back(pos);
+                    if (p.trail.size() > maxTrailPoints) {
+                        p.trail.pop_front();
+                    }
+                }
             }
         }
-
-        if (s.r > schwarzschildRadius * 1.01 && s.r < max_r) {
-            s = step(s, dt);
-        }
-        pos = {s.r * std::cos(s.th), s.r * std::sin(s.th)};
-        auto [r, theta] = std::pair<double, double>{s.r, s.th};
-
-        // null condition check
-        double err =
-            f * s.vt * s.vt - (s.vr * s.vr) / f - s.r * s.r * s.vth * s.vth;
-
-        std::cout << err << std::endl;
-
-        // std::cout << schwarzschild_metric(mass, r, theta, 0) << std::endl;
-        // std::cout << schwarzschild_metric(mass, r, theta, 1) << std::endl;
-        // std::cout << schwarzschild_metric(mass, r, theta, 2) << std::endl;
-        // std::cout << schwarzschild_metric(mass, r, theta, 3) << std::endl;
-        // std::cout << 1 / time_factor(mass, r) << std::endl;
-        // std::cout << schwarzschildRadius << " " << r << std::endl;
-        // std::cout << std::endl;
+        printPositions(particles);
 
         sf::Vector2f center = sf::Vector2f(window.getSize()) / 2.0f;
         blackhole.setPosition(center);
-        particle.setPosition(center + sf::Vector2f(pos) * scalingFactor);
-
-        trailVertices.resize(trailHistory.size());
-        for (std::size_t i = 0; i < trailHistory.size(); ++i) {
-            float ratio = static_cast<float>(i) / trailHistory.size();
-            auto alpha = static_cast<std::uint8_t>(ratio * 255.0f);
-
-            trailVertices[i].position =
-                center + sf::Vector2f(trailHistory[i]) * scalingFactor;
-            trailVertices[i].color = sf::Color(255, 255, 255, alpha);
-        }
-
-        blackhole.setPosition(center);
-        particle.setPosition(center + sf::Vector2f(pos) * scalingFactor);
 
         window.clear(sf::Color::Black);
 
-        window.draw(trailVertices);
+        for (const auto& p : particles) {
+            trailVertices.resize(p.trail.size());
+            for (std::size_t i = 0; i < p.trail.size(); ++i) {
+                float ratio = static_cast<float>(i) / p.trail.size();
+                auto alpha = static_cast<std::uint8_t>(ratio * 255.0f);
+
+                trailVertices[i].position =
+                    center + sf::Vector2f(p.trail[i]) * scalingFactor;
+                trailVertices[i].color = sf::Color(255, 255, 255, alpha);
+            }
+            window.draw(trailVertices);
+        }
+
+        blackhole.setPosition(center);
+
         window.draw(blackhole);
 
         window.display();
     }
 
     return 0;
+}
+
+int main() {
+    const unsigned int width = 500;
+    const unsigned int height = 500;
+
+    sf::Image image({width, height}, sf::Color::Black);
+
+    // for (unsigned int y = 0; y < height; y++) {
+    //     for (unsigned int x = 0; x < width; x++) {
+    //         sf::Color color(255, 100, 0);
+    //         image.setPixel({x, y}, color);
+    //     }
+    // }
+
+    std::vector<Particle> particles =
+        particle_plane(-10, 100, 100, width, height);
+
+    double dt = 0.05;
+
+#pragma omp parallel for schedule(dynamic)
+    for (std::size_t i = 0; i < particles.size(); i++) {
+        Particle& p = particles[i];
+        State& s = p.s;
+
+        for (int lol = 0; lol < 10000; lol++) {
+            if (s.r <= schwarzschildRadius * 1.05) {
+                p.color = sf::Color::Black;
+                break;
+            }
+            if (s.r >= max_r) {
+                int pat = (static_cast<int>(std::floor(s.th * 6.0)) +
+                           static_cast<int>(std::floor(s.ph * 6.0))) &
+                          1;
+
+                p.color = pat ? sf::Color::White : sf::Color(100, 100, 100);
+                break;
+            }
+            s = step(s, dt);
+        }
+
+        if (i % 1000 == 0) {
+            std::cout << static_cast<double>(i) / particles.size() * 100.0
+                      << "%" << std::endl;
+        }
+    }
+
+    for (std::size_t i = 0; i < particles.size(); i++) {
+        Particle& p = particles[i];
+        image.setPixel({(unsigned int)i % width, (unsigned int)i / width},
+                       p.color);
+    }
+
+    (void)image.saveToFile("blackhole.png");
 }

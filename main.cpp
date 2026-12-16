@@ -6,6 +6,7 @@
 #include <deque>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 
 #define geometric_units 1
 
@@ -23,9 +24,9 @@ constexpr double c = 299792458;
 
 constexpr double max_r = 100.0;
 
-constexpr double mass = 1;
-constexpr double schwarzschildRadius = 2 * G * mass / (c * c); // 2
-constexpr double standardGravity = G * mass;
+double mass = 1;
+double schwarzschildRadius = 2 * G * mass / (c * c); // 2
+double standardGravity = G * mass;
 constexpr float scalingFactor = 30.0; // pixels/rs
 
 double schwarzschild_metric(double M, double r, double theta,
@@ -230,26 +231,31 @@ std::vector<Particle> particle_wall(double distance, double size, int amount) {
 }
 
 std::vector<Particle> particle_plane(double distance, double size_y,
-                                     double size_z, int amount_y,
-                                     int amount_z) {
+                                     double size_z, int amount_y, int amount_z,
+                                     double y_displacement = 0.0,
+                                     double z_displacement = 0.0) {
     std::vector<Particle> particles;
     if (amount_z <= 0 || amount_y <= 0)
         return particles;
 
+    particles.reserve(static_cast<std::size_t>(amount_y) * amount_z);
+
     for (int iy = 0; iy < amount_y; ++iy) {
-        double y = (amount_y == 1)
-                       ? 0.0
-                       : -size_y / 2.0 + (size_y * iy) / (amount_y - 1);
+        double y =
+            ((amount_y == 1) ? 0.0
+                             : -size_y / 2.0 + (size_y * iy) / (amount_y - 1)) +
+            y_displacement;
 
         for (int iz = 0; iz < amount_z; ++iz) {
-            double z = (amount_z == 1)
-                           ? 0.0
-                           : -size_z / 2.0 + (size_z * iz) / (amount_z - 1);
+            double z = ((amount_z == 1)
+                            ? 0.0
+                            : -size_z / 2.0 + (size_z * iz) / (amount_z - 1)) +
+                       z_displacement;
 
             double x = distance;
             double pos_t = 0.0;
             double pos_r = std::sqrt(x * x + y * y + z * z);
-            double pos_th = std::acos(z / pos_r);
+            double pos_th = std::acos(std::clamp(z / pos_r, -1.0, 1.0));
             double pos_ph = std::atan2(y, x);
 
             double f = 1.0 - schwarzschildRadius / pos_r;
@@ -362,23 +368,26 @@ int main_vis() {
     return 0;
 }
 
-int main() {
-    const unsigned int width = 1000;
-    const unsigned int height = 1000;
+struct ImageState {
+    double y_d;
+    double z_d;
+    unsigned int width;
+    unsigned int height;
+    double size;
+    double dt;
+};
 
-    sf::Image image({width, height}, sf::Color::Black);
+inline const sf::Image create_image(std::size_t goon, ImageState& state) {
+    double y_displacement = state.y_d;
+    double z_displacement = state.z_d;
 
-    // for (unsigned int y = 0; y < height; y++) {
-    //     for (unsigned int x = 0; x < width; x++) {
-    //         sf::Color color(255, 100, 0);
-    //         image.setPixel({x, y}, color);
-    //     }
-    // }
+    sf::Image image({state.width, state.height}, sf::Color::Black);
 
     std::vector<Particle> particles =
-        particle_plane(-25, 10, 10, width, height);
+        particle_plane(-25, state.size, state.size, state.width, state.height,
+                       y_displacement, z_displacement);
 
-    double dt = 0.05;
+    double dt = state.dt;
 
 #pragma omp parallel for schedule(dynamic)
     for (std::size_t i = 0; i < particles.size(); i++) {
@@ -391,8 +400,15 @@ int main() {
                 break;
             }
             if (s.r >= max_r) {
-                int pat = (static_cast<int>(std::floor(s.th * 6.0)) +
-                           static_cast<int>(std::floor(s.ph * 6.0))) &
+                double hit_y = s.r * std::sin(s.th) * std::sin(s.ph);
+                double hit_z = s.r * std::cos(s.th);
+
+                double grid_y = hit_y - y_displacement;
+                double grid_z = hit_z - z_displacement;
+
+                double tile_size = 10.0;
+                int pat = (static_cast<int>(std::floor(grid_y / tile_size)) +
+                           static_cast<int>(std::floor(grid_z / tile_size))) &
                           1;
 
                 p.color = pat ? sf::Color::White : sf::Color(100, 100, 100);
@@ -400,8 +416,10 @@ int main() {
             }
             double sin_th = std::abs(std::sin(s.th));
             double dt =
-                std::clamp(0.03 * (s.r - schwarzschildRadius), 0.01, 0.3);
-            dt = std::min(dt, std::max(0.05 * sin_th, 0.002));
+                std::clamp(state.dt * (s.r - schwarzschildRadius), 0.01, 0.5);
+            if (sin_th < 0.2) {
+                dt = std::min(dt, std::max(state.dt * sin_th, 0.002));
+            }
             s = step(s, dt);
             if (s.th < 0.0) {
                 s.th = -s.th;
@@ -415,16 +433,72 @@ int main() {
         }
 
         if (i % 1000 == 0) {
-            std::cout << static_cast<double>(i) / particles.size() * 100.0
+            std::cout << goon << ": "
+                      << static_cast<double>(i) / particles.size() * 100.0
                       << "%" << std::endl;
         }
     }
 
     for (std::size_t i = 0; i < particles.size(); i++) {
         Particle& p = particles[i];
-        image.setPixel({(unsigned int)i % width, (unsigned int)i / width},
-                       p.color);
+        image.setPixel(
+            {(unsigned int)i % state.width, (unsigned int)i / state.width},
+            p.color);
     }
 
-    (void)image.saveToFile("blackhole.png");
+    return image;
+}
+
+int video() {
+    const unsigned int width = 100;
+    const unsigned int height = 100;
+
+    sf::Image image({width, height}, sf::Color::Black);
+
+    float framerate = 12;
+
+    std::stringstream ss;
+    ss << "ffmpeg -y -f rawvideo -vcodec rawvideo -pix_fmt rgba -s " << width
+       << "x" << height << " -r " << framerate
+       << " -i - -c:v libx264 -pix_fmt yuv420p output.mp4";
+
+    FILE* ffmpeg = popen(ss.str().c_str(), "w");
+    if (!ffmpeg)
+        return 1;
+
+    float length = 2; // s
+    double vel_z = 5;
+    double vel_y = 5;
+
+    double dt_vid = 1 / framerate;
+    for (std::size_t goon = 0; goon < framerate * length; goon++) {
+        double y_displacement =
+            vel_y * goon * dt_vid - vel_y * framerate * length / 2 * dt_vid;
+        double z_displacement =
+            vel_z * goon * dt_vid - vel_y * framerate * length / 2 * dt_vid;
+
+        ImageState s = {y_displacement, z_displacement, width, height, 100};
+
+        image = create_image(goon, s);
+
+        std::stringstream name;
+        name << "blackhole" << goon << ".png";
+
+        //(void)image.saveToFile(name.str());
+        fwrite(image.getPixelsPtr(), 1, width * height * 4, ffmpeg);
+    }
+
+    pclose(ffmpeg);
+
+    return 0;
+}
+
+int main() {
+    const unsigned int width = 500;
+    const unsigned int height = 500;
+
+    ImageState s = {4.95, 0, width, height, 50, 0.01};
+    auto image = create_image(0, s);
+
+    return 0;
 }

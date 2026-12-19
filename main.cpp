@@ -2,11 +2,15 @@
 #include <SFML/Graphics/Color.hpp>
 #include <SFML/System/Vector2.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <deque>
 #include <iomanip>
 #include <iostream>
+#include <random>
 #include <sstream>
+#include <string>
 
 #define geometric_units 1
 
@@ -22,7 +26,7 @@ constexpr double c = 299792458;
 
 #endif
 
-constexpr double max_r = 100.0;
+constexpr double max_r = 200.0;
 
 double mass = 1;
 double schwarzschildRadius = 2 * G * mass / (c * c); // 2
@@ -46,6 +50,8 @@ double schwarzschild_metric(double M, double r, double theta,
 }
 
 double schwarzschild_radius(double mass) { return 2 * G * mass / (c * c); }
+
+double sqr(double x) { return x * x; }
 
 double time_factor(double mass, double r) {
     return std::sqrt(1 - (schwarzschild_radius(mass) / r));
@@ -272,7 +278,72 @@ std::vector<Particle> particle_plane(double distance, double size_y,
 
             State s = {pos_t, pos_r, pos_th, pos_ph,
                        vel_t, vel_r, vel_th, vel_ph};
-            particles.push_back({s, {}, sf::Color::White});
+            particles.push_back({s, {}, sf::Color::Black});
+        }
+    }
+
+    return particles;
+}
+
+std::vector<Particle> perspective_camera(double distance, double fov_deg,
+                                         int amount_y, int amount_z,
+                                         double y_displacement = 0.0,
+                                         double z_displacement = 0.0) {
+    std::vector<Particle> particles;
+    if (amount_z <= 0 || amount_y <= 0)
+        return particles;
+
+    particles.reserve(static_cast<std::size_t>(amount_y) * amount_z);
+
+    double x = distance;
+    double y = y_displacement;
+    double z = z_displacement;
+
+    double pos_t = 0.0;
+    double pos_r = std::sqrt(x * x + y * y + z * z);
+    double pos_th = std::acos(std::clamp(z / pos_r, -1.0, 1.0));
+    double pos_ph = std::atan2(y, x);
+
+    double f = 1.0 - schwarzschildRadius / pos_r;
+    double sqrt_f = std::sqrt(f);
+    double sin_th = std::sin(pos_th);
+    double cos_th = std::cos(pos_th);
+    double sin_ph = std::sin(pos_ph);
+    double cos_ph = std::cos(pos_ph);
+
+    double half_w = std::tan((fov_deg * M_PI / 180.0) * 0.5);
+    double half_h = half_w * (static_cast<double>(amount_z) / amount_y);
+
+    for (int iy = 0; iy < amount_y; ++iy) {
+        double sy = (amount_y == 1)
+                        ? 0.0
+                        : -half_w + (2.0 * half_w * iy) / (amount_y - 1);
+
+        for (int iz = 0; iz < amount_z; ++iz) {
+            double sz = (amount_z == 1)
+                            ? 0.0
+                            : -half_h + (2.0 * half_h * iz) / (amount_z - 1);
+
+            double inv_len = 1.0 / std::sqrt(1.0 + sy * sy + sz * sz);
+            double dx = inv_len;
+            double dy = sy * inv_len;
+            double dz = sz * inv_len;
+
+            double d_r =
+                dx * sin_th * cos_ph + dy * sin_th * sin_ph + dz * cos_th;
+            double d_th =
+                dx * cos_th * cos_ph + dy * cos_th * sin_ph - dz * sin_th;
+            double d_ph = -dx * sin_ph + dy * cos_ph;
+
+            double vel_r = c * sqrt_f * d_r;
+            double vel_th = (c * d_th) / pos_r;
+            double vel_ph = (c * d_ph) / (pos_r * std::max(sin_th, 1e-8));
+            double vel_t =
+                get_init_time_vel(f, vel_r, pos_r, vel_th, pos_th, vel_ph);
+
+            State s = {pos_t, pos_r, pos_th, pos_ph,
+                       vel_t, vel_r, vel_th, vel_ph};
+            particles.push_back({s, {}, sf::Color::Black});
         }
     }
 
@@ -375,17 +446,127 @@ struct ImageState {
     unsigned int height;
     double size;
     double dt;
+    unsigned int frames;
 };
+
+struct Vec3 {
+    double x, y, z;
+};
+
+Vec3 toCartesian(const State& s) {
+    return {s.r * std::sin(s.th) * std::cos(s.ph),
+            s.r * std::sin(s.th) * std::sin(s.ph), s.r * std::cos(s.th)};
+}
+
+bool sphere(Vec3 p0, Vec3 p1, Vec3 center, double radius) {
+    Vec3 d = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
+    Vec3 f = {p0.x - center.x, p0.y - center.y, p0.z - center.z};
+
+    double a = d.x * d.x + d.y * d.y + d.z * d.z;
+    if (a == 0.0)
+        return (f.x * f.x + f.y * f.y + f.z * f.z) < radius * radius;
+
+    double b = 2.0 * (f.x * d.x + f.y * d.y + f.z * d.z);
+    double c = (f.x * f.x + f.y * f.y + f.z * f.z) - radius * radius;
+
+    double discriminant = b * b - 4.0 * a * c;
+    if (discriminant < 0.0)
+        return false;
+
+    discriminant = std::sqrt(discriminant);
+    double t1 = (-b - discriminant) / (2.0 * a);
+    double t2 = (-b + discriminant) / (2.0 * a);
+
+    return (t1 >= 0.0 && t1 <= 1.0) || (t2 >= 0.0 && t2 <= 1.0);
+}
+
+// Warning: I gave this task to Gemini Neon, as it didn't interest me enough
+sf::Color skybox(const sf::Image& sky, double th, double ph,
+                 double roll_deg = 0.0) {
+    auto [w, h] = sky.getSize();
+
+    if (roll_deg != 0.0) {
+        double roll = roll_deg * M_PI / 180.0;
+        double x = std::sin(th) * std::cos(ph);
+        double y = std::sin(th) * std::sin(ph);
+        double z = std::cos(th);
+
+        double ry = y * std::cos(roll) - z * std::sin(roll);
+        double rz = y * std::sin(roll) + z * std::cos(roll);
+
+        th = std::acos(std::clamp(rz, -1.0, 1.0));
+        ph = std::atan2(ry, x);
+    }
+
+    double b = 0.5 * M_PI - th;
+    double l = ph;
+
+    constexpr double ra_ngp = 192.8595 * M_PI / 180.0;
+    constexpr double dec_ngp = 27.1283 * M_PI / 180.0;
+    constexpr double l_ncp = 122.9320 * M_PI / 180.0;
+
+    double sin_b = std::sin(b), cos_b = std::cos(b);
+    double sin_d = std::sin(dec_ngp), cos_d = std::cos(dec_ngp);
+    double dl = l_ncp - l;
+
+    double sin_dec = sin_b * sin_d + cos_b * cos_d * std::cos(dl);
+    double dec = std::asin(std::clamp(sin_dec, -1.0, 1.0));
+
+    double y_ra = cos_b * std::sin(dl);
+    double x_ra = sin_b * cos_d - cos_b * sin_d * std::cos(dl);
+    double ra = ra_ngp + std::atan2(y_ra, x_ra);
+
+    double u = std::fmod(0.5 - ra / (2.0 * M_PI), 1.0);
+    if (u < 0.0)
+        u += 1.0;
+
+    double v = std::clamp(0.5 - dec / M_PI, 0.0, 1.0);
+
+    double fx = u * w;
+    double fy = v * (h - 1);
+
+    unsigned int px0 = static_cast<unsigned int>(fx) % w;
+    unsigned int px1 = (px0 + 1) % w;
+    unsigned int py0 = static_cast<unsigned int>(fy);
+    unsigned int py1 = std::min(py0 + 1, h - 1);
+
+    double tx = fx - std::floor(fx);
+    double ty = fy - std::floor(fy);
+
+    sf::Color c00 = sky.getPixel({px0, py0});
+    sf::Color c10 = sky.getPixel({px1, py0});
+    sf::Color c01 = sky.getPixel({px0, py1});
+    sf::Color c11 = sky.getPixel({px1, py1});
+
+    auto lerp_channel = [&](std::uint8_t a, std::uint8_t b, std::uint8_t c,
+                            std::uint8_t d) -> std::uint8_t {
+        double top = a + tx * (b - a);
+        double bot = c + tx * (d - c);
+        return static_cast<std::uint8_t>(top + ty * (bot - top));
+    };
+
+    return {lerp_channel(c00.r, c10.r, c01.r, c11.r),
+            lerp_channel(c00.g, c10.g, c01.g, c11.g),
+            lerp_channel(c00.b, c10.b, c01.b, c11.b)};
+}
 
 inline const sf::Image create_image(std::size_t goon, ImageState& state) {
     double y_displacement = state.y_d;
     double z_displacement = state.z_d;
 
+    sf::Image skybox_img;
+    if (!skybox_img.loadFromFile("starmap_16k.png")) {
+        exit(1);
+    }
+
     sf::Image image({state.width, state.height}, sf::Color::Black);
 
-    std::vector<Particle> particles =
-        particle_plane(-25, state.size, state.size, state.width, state.height,
-                       y_displacement, z_displacement);
+    // std::vector<Particle> particles = particle_plane(
+    //     -25, state.size, state.size * state.height / state.width,
+    //     state.width, state.height, y_displacement, z_displacement);
+
+    std::vector<Particle> particles = perspective_camera(
+        -150, 50, state.width, state.height, z_displacement, 0);
 
     double dt = state.dt;
 
@@ -394,32 +575,14 @@ inline const sf::Image create_image(std::size_t goon, ImageState& state) {
         Particle& p = particles[i];
         State& s = p.s;
 
-        for (int lol = 0; lol < 10000; lol++) {
-            if (s.r <= schwarzschildRadius * 1.05) {
-                p.color = sf::Color::Black;
-                break;
-            }
-            if (s.r >= max_r) {
-                double hit_y = s.r * std::sin(s.th) * std::sin(s.ph);
-                double hit_z = s.r * std::cos(s.th);
-
-                double grid_y = hit_y - y_displacement;
-                double grid_z = hit_z - z_displacement;
-
-                double tile_size = 10.0;
-                int pat = (static_cast<int>(std::floor(grid_y / tile_size)) +
-                           static_cast<int>(std::floor(grid_z / tile_size))) &
-                          1;
-
-                p.color = pat ? sf::Color::White : sf::Color(100, 100, 100);
-                break;
-            }
+        for (int lol = 0; lol < 160000; lol++) {
             double sin_th = std::abs(std::sin(s.th));
             double dt =
                 std::clamp(state.dt * (s.r - schwarzschildRadius), 0.01, 0.5);
-            if (sin_th < 0.2) {
-                dt = std::min(dt, std::max(state.dt * sin_th, 0.002));
+            if (sin_th < 0.05) {
+                dt = std::min(dt, std::max(state.dt * sin_th, 0.0002));
             }
+            State prev_state = s;
             s = step(s, dt);
             if (s.th < 0.0) {
                 s.th = -s.th;
@@ -430,10 +593,24 @@ inline const sf::Image create_image(std::size_t goon, ImageState& state) {
                 s.vth = -s.vth;
                 s.ph += M_PI;
             }
+            if (s.r <= schwarzschildRadius * 1.05) {
+                p.color = sf::Color::Black;
+                break;
+            }
+
+            if (s.r >= max_r) {
+                p.color = skybox(skybox_img, s.th - state.y_d, s.ph - 0.6);
+                break;
+            }
+            // if (sphere(toCartesian(s), toCartesian(prev_state),
+            //            {5, y_displacement, z_displacement}, 3)) {
+            //     p.color = sf::Color(242, 28, 0);
+            //     break;
+            // }
         }
 
         if (i % 1000 == 0) {
-            std::cout << goon << ": "
+            std::cout << goon + 1 << "/" << state.frames << ": "
                       << static_cast<double>(i) / particles.size() * 100.0
                       << "%" << std::endl;
         }
@@ -441,34 +618,52 @@ inline const sf::Image create_image(std::size_t goon, ImageState& state) {
 
     for (std::size_t i = 0; i < particles.size(); i++) {
         Particle& p = particles[i];
-        image.setPixel(
-            {(unsigned int)i % state.width, (unsigned int)i / state.width},
-            p.color);
+        image.setPixel({static_cast<unsigned int>(i / state.height),
+                        static_cast<unsigned int>(i % state.height)},
+                       p.color);
     }
-
     return image;
 }
 
-int video() {
-    const unsigned int width = 100;
-    const unsigned int height = 100;
+std::string random_string(std::size_t length = 8) {
+    static constexpr char chars[] =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    thread_local std::mt19937 rng{std::random_device{}()};
+    std::uniform_int_distribution<std::size_t> dist(0, sizeof(chars) - 2);
+
+    std::string result;
+    result.reserve(length);
+    for (std::size_t i = 0; i < length; ++i) {
+        result += chars[dist(rng)];
+    }
+    return result;
+}
+
+int video(unsigned int w, unsigned int h, float frame, float len) {
+    const unsigned int width = w;
+    const unsigned int height = h;
 
     sf::Image image({width, height}, sf::Color::Black);
 
-    float framerate = 12;
+    float framerate = frame;
+
+    std::filesystem::create_directories("media");
+    std::string filename = "media/blackhole_" + random_string(8) + ".mp4";
 
     std::stringstream ss;
     ss << "ffmpeg -y -f rawvideo -vcodec rawvideo -pix_fmt rgba -s " << width
        << "x" << height << " -r " << framerate
-       << " -i - -c:v libx264 -pix_fmt yuv420p output.mp4";
+       << " -i - -c:v libx264 -pix_fmt yuv420p " << filename;
 
     FILE* ffmpeg = popen(ss.str().c_str(), "w");
     if (!ffmpeg)
         return 1;
 
-    float length = 2; // s
-    double vel_z = 5;
-    double vel_y = 5;
+    float length = len; // s
+    double vel_z = 0.1;
+    double vel_y = 0.1;
+
+    unsigned int frames = framerate * length;
 
     double dt_vid = 1 / framerate;
     for (std::size_t goon = 0; goon < framerate * length; goon++) {
@@ -477,28 +672,53 @@ int video() {
         double z_displacement =
             vel_z * goon * dt_vid - vel_y * framerate * length / 2 * dt_vid;
 
-        ImageState s = {y_displacement, z_displacement, width, height, 100};
+        ImageState s = {y_displacement, z_displacement, width, height, 50,
+                        0.05,           frames};
 
         image = create_image(goon, s);
 
         std::stringstream name;
         name << "blackhole" << goon << ".png";
 
-        //(void)image.saveToFile(name.str());
         fwrite(image.getPixelsPtr(), 1, width * height * 4, ffmpeg);
     }
 
     pclose(ffmpeg);
 
+    std::string rclone_cmd = "rclone copy " + filename + " remote: --progress";
+    std::system(rclone_cmd.c_str());
+
     return 0;
 }
 
-int main() {
-    const unsigned int width = 500;
-    const unsigned int height = 500;
+#define VIDEO 0
 
-    ImageState s = {4.95, 0, width, height, 50, 0.01};
+int main() {
+
+#if VIDEO
+    const unsigned int width_px = 192;
+    const unsigned int height_px = 108;
+    const unsigned int fps = 30;
+    const unsigned int length_s = 3;
+
+    video(width_px, height_px, fps, length_s);
+
+#else
+
+    const unsigned int width_px = 192;
+    const unsigned int height_px = 108;
+
+    ImageState s = {0, 0, width_px, height_px, 200, 0.05};
+
+    auto start = std::chrono::steady_clock::now();
     auto image = create_image(0, s);
+    auto end = std::chrono::steady_clock::now();
+
+    std::chrono::duration<double> elapsed = end - start;
+    std::cout << "Time: " << elapsed.count() << " s\n";
+
+    (void)image.saveToFile("media/blackhole.png");
+#endif
 
     return 0;
 }

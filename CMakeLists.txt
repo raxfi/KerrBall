@@ -10,7 +10,15 @@ find_package(OpenMP REQUIRED)
 list(APPEND CMAKE_PREFIX_PATH "/home/rafal/SFML-3.0.2")
 find_package(SFML 3 COMPONENTS Graphics Window System REQUIRED)
 
-add_executable(kerrball main.cpp)
+add_executable(kerrball
+    src/main.cpp
+    src/differential.cpp
+    src/math.cpp
+    src/camera.cpp
+    src/renderer.cpp
+)
+
+target_include_directories(kerrball PRIVATE include)
 
 target_link_libraries(kerrball PRIVATE
     SFML::Graphics

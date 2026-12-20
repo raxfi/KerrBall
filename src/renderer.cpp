@@ -1,0 +1,197 @@
+#include <SFML/Graphics.hpp>
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+
+#include "camera.hpp"
+#include "constants.hpp"
+#include "differential.hpp"
+
+using blackhole::schwarzschildRadius;
+using globals::max_r;
+
+struct ImageState {
+    double y_d;
+    double z_d;
+    unsigned int width;
+    unsigned int height;
+    double size;
+    double dt;
+    unsigned int frames;
+};
+
+struct Vec3 {
+    double x, y, z;
+};
+
+Vec3 toCartesian(const State& s) {
+    return {s.r * std::sin(s.th) * std::cos(s.ph),
+            s.r * std::sin(s.th) * std::sin(s.ph), s.r * std::cos(s.th)};
+}
+
+bool sphere(Vec3 p0, Vec3 p1, Vec3 center, double radius) {
+    Vec3 d = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
+    Vec3 f = {p0.x - center.x, p0.y - center.y, p0.z - center.z};
+
+    double a = d.x * d.x + d.y * d.y + d.z * d.z;
+    if (a == 0.0)
+        return (f.x * f.x + f.y * f.y + f.z * f.z) < radius * radius;
+
+    double b = 2.0 * (f.x * d.x + f.y * d.y + f.z * d.z);
+    double c = (f.x * f.x + f.y * f.y + f.z * f.z) - radius * radius;
+
+    double discriminant = b * b - 4.0 * a * c;
+    if (discriminant < 0.0)
+        return false;
+
+    discriminant = std::sqrt(discriminant);
+    double t1 = (-b - discriminant) / (2.0 * a);
+    double t2 = (-b + discriminant) / (2.0 * a);
+
+    return (t1 >= 0.0 && t1 <= 1.0) || (t2 >= 0.0 && t2 <= 1.0);
+}
+
+// Warning: I gave this task to Gemini Neon, as it didn't interest me enough
+sf::Color skybox(const sf::Image& sky, double th, double ph,
+                 double roll_deg = 0.0) {
+    auto [w, h] = sky.getSize();
+
+    if (roll_deg != 0.0) {
+        double roll = roll_deg * M_PI / 180.0;
+        double x = std::sin(th) * std::cos(ph);
+        double y = std::sin(th) * std::sin(ph);
+        double z = std::cos(th);
+
+        double ry = y * std::cos(roll) - z * std::sin(roll);
+        double rz = y * std::sin(roll) + z * std::cos(roll);
+
+        th = std::acos(std::clamp(rz, -1.0, 1.0));
+        ph = std::atan2(ry, x);
+    }
+
+    double b = 0.5 * M_PI - th;
+    double l = ph;
+
+    constexpr double ra_ngp = 192.8595 * M_PI / 180.0;
+    constexpr double dec_ngp = 27.1283 * M_PI / 180.0;
+    constexpr double l_ncp = 122.9320 * M_PI / 180.0;
+
+    double sin_b = std::sin(b), cos_b = std::cos(b);
+    double sin_d = std::sin(dec_ngp), cos_d = std::cos(dec_ngp);
+    double dl = l_ncp - l;
+
+    double sin_dec = sin_b * sin_d + cos_b * cos_d * std::cos(dl);
+    double dec = std::asin(std::clamp(sin_dec, -1.0, 1.0));
+
+    double y_ra = cos_b * std::sin(dl);
+    double x_ra = sin_b * cos_d - cos_b * sin_d * std::cos(dl);
+    double ra = ra_ngp + std::atan2(y_ra, x_ra);
+
+    double u = std::fmod(0.5 - ra / (2.0 * M_PI), 1.0);
+    if (u < 0.0)
+        u += 1.0;
+
+    double v = std::clamp(0.5 - dec / M_PI, 0.0, 1.0);
+
+    double fx = u * w;
+    double fy = v * (h - 1);
+
+    unsigned int px0 = static_cast<unsigned int>(fx) % w;
+    unsigned int px1 = (px0 + 1) % w;
+    unsigned int py0 = static_cast<unsigned int>(fy);
+    unsigned int py1 = std::min(py0 + 1, h - 1);
+
+    double tx = fx - std::floor(fx);
+    double ty = fy - std::floor(fy);
+
+    sf::Color c00 = sky.getPixel({px0, py0});
+    sf::Color c10 = sky.getPixel({px1, py0});
+    sf::Color c01 = sky.getPixel({px0, py1});
+    sf::Color c11 = sky.getPixel({px1, py1});
+
+    auto lerp_channel = [&](std::uint8_t a, std::uint8_t b, std::uint8_t c,
+                            std::uint8_t d) -> std::uint8_t {
+        double top = a + tx * (b - a);
+        double bot = c + tx * (d - c);
+        return static_cast<std::uint8_t>(top + ty * (bot - top));
+    };
+
+    return {lerp_channel(c00.r, c10.r, c01.r, c11.r),
+            lerp_channel(c00.g, c10.g, c01.g, c11.g),
+            lerp_channel(c00.b, c10.b, c01.b, c11.b)};
+}
+
+const sf::Image create_image(std::size_t goon, ImageState& state) {
+    double y_displacement = state.y_d;
+    double z_displacement = state.z_d;
+
+    sf::Image skybox_img;
+    if (!skybox_img.loadFromFile("starmap_16k.png")) {
+        exit(1);
+    }
+
+    sf::Image image({state.width, state.height}, sf::Color::Black);
+
+    // std::vector<Particle> particles = particle_plane(
+    //     -25, state.size, state.size * state.height / state.width,
+    //     state.width, state.height, y_displacement, z_displacement);
+
+    std::vector<Particle> particles = perspective_camera(
+        -150, 50, state.width, state.height, z_displacement, 0);
+
+    double dt = state.dt;
+
+#pragma omp parallel for schedule(dynamic)
+    for (std::size_t i = 0; i < particles.size(); i++) {
+        Particle& p = particles[i];
+        State& s = p.s;
+
+        for (int lol = 0; lol < 160000; lol++) {
+            double sin_th = std::abs(std::sin(s.th));
+            double dt =
+                std::clamp(state.dt * (s.r - schwarzschildRadius), 0.01, 0.5);
+            if (sin_th < 0.05) {
+                dt = std::min(dt, std::max(state.dt * sin_th, 0.0002));
+            }
+            State prev_state = s;
+            s = step(s, dt);
+            if (s.th < 0.0) {
+                s.th = -s.th;
+                s.vth = -s.vth;
+                s.ph += M_PI;
+            } else if (s.th > M_PI) {
+                s.th = 2.0 * M_PI - s.th;
+                s.vth = -s.vth;
+                s.ph += M_PI;
+            }
+            if (s.r <= schwarzschildRadius * 1.05) {
+                p.color = sf::Color::Black;
+                break;
+            }
+
+            if (s.r >= max_r) {
+                p.color = skybox(skybox_img, s.th - state.y_d, s.ph - 0.6);
+                break;
+            }
+            // if (sphere(toCartesian(s), toCartesian(prev_state),
+            //            {5, y_displacement, z_displacement}, 3)) {
+            //     p.color = sf::Color(242, 28, 0);
+            //     break;
+            // }
+        }
+
+        if (i % 1000 == 0) {
+            std::cout << goon + 1 << "/" << state.frames << ": "
+                      << static_cast<double>(i) / particles.size() * 100.0
+                      << "%" << std::endl;
+        }
+    }
+
+    for (std::size_t i = 0; i < particles.size(); i++) {
+        Particle& p = particles[i];
+        image.setPixel({static_cast<unsigned int>(i / state.height),
+                        static_cast<unsigned int>(i % state.height)},
+                       p.color);
+    }
+    return image;
+}

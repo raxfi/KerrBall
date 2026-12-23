@@ -7,3 +7,7 @@ compile_commands.json
 starmap_16k.png
 kerrball.md
 kerrball.pdf
+build/
+build-win/
+dist-win/
+compile_commands.json

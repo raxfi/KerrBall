@@ -59,7 +59,7 @@ mass               = 1.0
 disk               = on
 disk_inner_radius  = 6
 disk_outer_radius  = 22
-background         = starmap16k       # Black | starmap6k | starmap16k
+background         = starmap16k       # Black | starmap16k
 
 [camera]
 pos                = (-100, 0, 5)

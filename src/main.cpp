@@ -242,7 +242,11 @@ int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
        << "x" << height << " -r " << framerate
        << " -i - -c:v libx264 -pix_fmt yuv420p " << filename;
 
+#ifdef _WIN32
+    FILE* ffmpeg = _popen(ss.str().c_str(), "wb");
+#else
     FILE* ffmpeg = popen(ss.str().c_str(), "w");
+#endif
     if (!ffmpeg)
         return 1;
 
@@ -282,7 +286,11 @@ int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
         z_displacement += vel_z * dt_vid;
     }
 
+#ifdef _WIN32
+    _pclose(ffmpeg);
+#else
     pclose(ffmpeg);
+#endif
 
     // std::string rclone_cmd = "rclone copy " + filename + " remote:
     // --progress"; std::system(rclone_cmd.c_str());

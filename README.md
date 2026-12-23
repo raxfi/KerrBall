@@ -1,4 +1,4 @@
-# KerrBall: Relativistic Black Hole Raytracer (beta v1.0)
+# KerrBall: Relativistic Black Hole Raytracer (beta v1.1)
 
 This software allows you to render the optical effects of gravitational lensing around a Black Hole using Einstein's General Theory of Relativity and Schwarzschild's derived metric.
 
@@ -17,3 +17,12 @@ KerrBall uses the RK4 method to evaluate the differential equations of the geode
 
 ## How to use this
 
+Download the right executable for your system and run it.
+
+## Config file
+
+If it doesn't exist yet, the executable will generate a default configuration (config) file. The syntax is already explained inside the default config file, however there are a few details missing.
+
+- The camera points to the +x direction by default. So dir = (0, 0, 0) points straight at the black hole if the camera is positioned at (-x, 0, 0) where x > rs = 2M
+- The unit to all positions is M (the mass of the black hole) since rs = 2M which is per default 2 (as M = 1). So if something is in the distance 2 from the origin it's sitting right at the event horizon
+- All velocities are given in [unit] per second (e.g. degrees per second or M per second). Second refers to the seconds of the video.

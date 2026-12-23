@@ -1,5 +1,7 @@
 #pragma once
 
+#include <SFML/Graphics.hpp>
+
 #define geometric_units 1
 
 // why does clangd automatically put a comment at the end, lol??
@@ -7,6 +9,7 @@ namespace globals {
 inline constexpr int WINDOW_WIDTH = 1280;
 inline constexpr int WINDOW_HEIGHT = 720;
 inline unsigned int max_r = 200;
+
 #if geometric_units
 
 inline constexpr double G = 1;

@@ -5,3 +5,5 @@ compile
 compile_commands.json
 .cache/
 starmap_16k.png
+kerrball.md
+kerrball.pdf

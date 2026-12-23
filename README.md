@@ -17,4 +17,3 @@ KerrBall uses the RK4 method to evaluate the differential equations of the geode
 
 ## How to use this
 
-(not yet implemented)

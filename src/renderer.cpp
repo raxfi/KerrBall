@@ -1,9 +1,11 @@
 #include <SFML/Graphics.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 
 #include "camera.hpp"
+#include "config.hpp"
 #include "constants.hpp"
 #include "differential.hpp"
 
@@ -11,17 +13,17 @@ using blackhole::schwarzschildRadius;
 using globals::max_r;
 
 struct ImageState {
+    double x_d;
     double y_d;
     double z_d;
+    double x_r;
+    double y_r;
+    double z_r;
     unsigned int width;
     unsigned int height;
     double size;
     double dt;
     unsigned int frames;
-};
-
-struct Vec3 {
-    double x, y, z;
 };
 
 Vec3 toCartesian(const State& s) {
@@ -49,6 +51,36 @@ bool sphere(Vec3 p0, Vec3 p1, Vec3 center, double radius) {
     double t2 = (-b + discriminant) / (2.0 * a);
 
     return (t1 >= 0.0 && t1 <= 1.0) || (t2 >= 0.0 && t2 <= 1.0);
+}
+
+// phi = 0, I believe
+bool accretion_disk(State p0, State p1, double r1, double r2,
+                    double y_angle_rad = 0.1) {
+    double nx = std::sin(y_angle_rad);
+    double nz = std::cos(y_angle_rad);
+
+    // Signed distance to the plane whose normal is (sin(a), 0, cos(a))
+    auto height_from_plane = [&](const State& s) {
+        double st = std::sin(s.th);
+        double x = s.r * st * std::cos(s.ph);
+        double z = s.r * std::cos(s.th);
+        return x * nx + z * nz;
+    };
+
+    double h0 = height_from_plane(p0);
+    double h1 = height_from_plane(p1);
+
+    // Did the step cross or touch the rotated disk plane?
+    if (h0 * h1 > 0.0)
+        return false;
+
+    double dh = h1 - h0;
+    double t = (std::abs(dh) < 1e-12) ? 0.5 : (-h0 / dh);
+    t = std::clamp(t, 0.0, 1.0);
+
+    double r_cross = p0.r + t * (p1.r - p0.r);
+
+    return r1 < r_cross && r_cross < r2;
 }
 
 // Warning: I gave this task to Gemini Neon, as it didn't interest me enough
@@ -121,14 +153,17 @@ sf::Color skybox(const sf::Image& sky, double th, double ph,
             lerp_channel(c00.b, c10.b, c01.b, c11.b)};
 }
 
-const sf::Image create_image(std::size_t goon, ImageState& state) {
+const sf::Image create_image(std::size_t goon, ImageState& state,
+                             const sf::Image& skybox_img, config& cfg) {
+    double x_displacement = state.x_d;
     double y_displacement = state.y_d;
     double z_displacement = state.z_d;
 
-    sf::Image skybox_img;
-    if (!skybox_img.loadFromFile("starmap_16k.png")) {
-        exit(1);
-    }
+    auto [x_ang, y_ang, z_ang] =
+        cfg.look_at_center
+            ? look_at_angle({x_displacement, y_displacement, z_displacement},
+                            {0, 0, 0}, state.z_r)
+            : Vec3{state.x_r, state.y_r, state.z_r};
 
     sf::Image image({state.width, state.height}, sf::Color::Black);
 
@@ -136,22 +171,24 @@ const sf::Image create_image(std::size_t goon, ImageState& state) {
     //     -25, state.size, state.size * state.height / state.width,
     //     state.width, state.height, y_displacement, z_displacement);
 
-    std::vector<Particle> particles = perspective_camera(
-        -150, 50, state.width, state.height, z_displacement, 0);
+    std::vector<Particle> particles =
+        perspective_camera(x_displacement, y_displacement, z_displacement, 50,
+                           state.width, state.height, x_ang, y_ang, z_ang);
 
     double dt = state.dt;
 
 #pragma omp parallel for schedule(dynamic)
-    for (std::size_t i = 0; i < particles.size(); i++) {
+    for (std::ptrdiff_t i = 0;
+         i < static_cast<std::ptrdiff_t>(particles.size()); ++i) {
         Particle& p = particles[i];
         State& s = p.s;
 
         for (int lol = 0; lol < 160000; lol++) {
             double sin_th = std::abs(std::sin(s.th));
             double dt =
-                std::clamp(state.dt * (s.r - schwarzschildRadius), 0.01, 0.5);
+                std::clamp(state.dt * (s.r - schwarzschildRadius), 0.001, 0.3);
             if (sin_th < 0.05) {
-                dt = std::min(dt, std::max(state.dt * sin_th, 0.0002));
+                dt = std::min(dt, std::max(state.dt * sin_th, 0.00002));
             }
             State prev_state = s;
             s = step(s, dt);
@@ -170,14 +207,19 @@ const sf::Image create_image(std::size_t goon, ImageState& state) {
             }
 
             if (s.r >= max_r) {
-                p.color = skybox(skybox_img, s.th - state.y_d, s.ph - 0.6);
+                if (cfg.bg == Background::Black) {
+                    p.color = sf::Color::Black;
+                } else {
+                    p.color = skybox(skybox_img, s.th - state.y_d, s.ph - 0.6);
+                }
                 break;
             }
-            // if (sphere(toCartesian(s), toCartesian(prev_state),
-            //            {5, y_displacement, z_displacement}, 3)) {
-            //     p.color = sf::Color(242, 28, 0);
-            //     break;
-            // }
+            if (cfg.accretionDisk &&
+                accretion_disk(s, prev_state, cfg.accretionDiskInnerRadius,
+                               cfg.accretionDiskOuterRadius, 0)) {
+                p.color = sf::Color(242, 28, 0);
+                break;
+            }
         }
 
         if (i % 1000 == 0) {

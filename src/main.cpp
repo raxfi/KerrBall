@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 
+#include "config.hpp"
 #include "constants.hpp"
 #include "differential.hpp"
 #include "renderer.hpp"
@@ -201,16 +202,40 @@ std::string random_string(std::size_t length = 8) {
     return result;
 }
 
-int video(unsigned int w, unsigned int h, float frame, float len) {
-    const unsigned int width = w;
-    const unsigned int height = h;
+sf::Image add_label(const sf::Image& img, const sf::Font& font,
+                    const sf::String& label, unsigned int size = 24,
+                    float margin = 16.f) {
+    sf::RenderTexture rt(img.getSize());
+
+    sf::Texture tex(img);
+    sf::Sprite sprite(tex);
+
+    sf::Text text(font);
+    text.setString(label);
+    text.setCharacterSize(size); // in pixels
+    text.setFillColor(sf::Color::White);
+
+    text.setOrigin(text.getLocalBounds().position);
+    text.setPosition({margin, margin});
+
+    rt.clear(sf::Color::Black);
+    rt.draw(sprite);
+    rt.draw(text);
+    rt.display();
+
+    return rt.getTexture().copyToImage();
+}
+
+int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
+    const unsigned int width = cfg.width;
+    const unsigned int height = cfg.height;
 
     sf::Image image({width, height}, sf::Color::Black);
 
-    float framerate = frame;
+    float framerate = cfg.fps;
 
     std::filesystem::create_directories("media");
-    std::string filename = "media/blackhole_" + random_string(8) + ".mp4";
+    std::string filename = "media/blackhole_.mp4";
 
     std::stringstream ss;
     ss << "ffmpeg -y -f rawvideo -vcodec rawvideo -pix_fmt rgba -s " << width
@@ -221,67 +246,110 @@ int video(unsigned int w, unsigned int h, float frame, float len) {
     if (!ffmpeg)
         return 1;
 
-    float length = len; // s
-    double vel_z = 0.1;
-    double vel_y = 0.1;
+    float length = cfg.length_s; // s
+    double vel_x = cfg.cam_vel.x;
+    double vel_y = cfg.cam_vel.y;
+    double vel_z = cfg.cam_vel.z;
 
     unsigned int frames = framerate * length;
 
+    double x_displacement = cfg.cam_pos.x;
+    double y_displacement = cfg.cam_pos.y;
+    double z_displacement = cfg.cam_pos.z;
+
     double dt_vid = 1 / framerate;
     for (std::size_t goon = 0; goon < framerate * length; goon++) {
-        double y_displacement =
-            vel_y * goon * dt_vid - vel_y * framerate * length / 2 * dt_vid;
-        double z_displacement =
-            vel_z * goon * dt_vid - vel_y * framerate * length / 2 * dt_vid;
-
-        ImageState s = {y_displacement, z_displacement, width, height, 50,
+        ImageState s = {x_displacement, y_displacement, z_displacement,
+                        cfg.cam_dir.x,  cfg.cam_dir.y,  cfg.cam_dir.z,
+                        width,          height,         50,
                         0.05,           frames};
 
-        image = create_image(goon, s);
+        image = create_image(goon, s, skybox_img, cfg);
 
-        std::stringstream name;
-        name << "blackhole" << goon << ".png";
+        double r_raw = std::hypot(s.x_d, s.y_d, s.z_d);   // in units of M
+        double dist_rs = r_raw / (2.0 * blackhole::mass); // in units of r_s
+        double tf =
+            time_factor(blackhole::mass, r_raw); // pass r_raw, not dist_rs
 
+        image = add_label(image, font,
+                          "distance: " + std::to_string(dist_rs) +
+                              "r_s\ntime_factor: " + std::to_string(tf),
+                          s.height / 20, static_cast<float>(s.height) / 50.f);
         fwrite(image.getPixelsPtr(), 1, width * height * 4, ffmpeg);
+
+        x_displacement += vel_x * dt_vid;
+        y_displacement += vel_y * dt_vid;
+        z_displacement += vel_z * dt_vid;
     }
 
     pclose(ffmpeg);
 
-    std::string rclone_cmd = "rclone copy " + filename + " remote: --progress";
-    std::system(rclone_cmd.c_str());
+    // std::string rclone_cmd = "rclone copy " + filename + " remote:
+    // --progress"; std::system(rclone_cmd.c_str());
 
     return 0;
 }
 
-#define VIDEO 0
-
 int main() {
 
-#if VIDEO
-    const unsigned int width_px = 192;
-    const unsigned int height_px = 108;
-    const unsigned int fps = 30;
-    const unsigned int length_s = 3;
+    config cfg;
+    try {
+        cfg = parseConfig("kerrball.config");
+        std::cout << "Loaded " << cfg.width << "x" << cfg.height
+                  << " | Mass: " << cfg.mass << "\n";
+    } catch (const std::exception& e) {
+        std::cerr << "Config error: " << e.what() << "\n";
+        return 1;
+    }
 
-    video(width_px, height_px, fps, length_s);
+    sf::Image skybox_img;
+    if (!skybox_img.loadFromFile("starmap_16k.png")) {
+        exit(1);
+    }
 
-#else
+    sf::Font font;
+    if (!font.openFromFile("DejaVuSans.ttf")) {
+        throw std::runtime_error("Failed to load font");
+    }
 
-    const unsigned int width_px = 1920;
-    const unsigned int height_px = 1080;
+    if (!cfg.image) {
+        const unsigned int width_px = cfg.width;
+        const unsigned int height_px = cfg.height;
+        const unsigned int fps = cfg.fps;
+        const unsigned int length_s = cfg.length_s;
 
-    ImageState s = {0, 0, width_px, height_px, 200, 0.05};
+        video(cfg, skybox_img, font);
+    }
 
-    auto start = std::chrono::steady_clock::now();
-    auto image = create_image(0, s);
-    auto end = std::chrono::steady_clock::now();
+    else {
+        const unsigned int width_px = cfg.width;
+        const unsigned int height_px = cfg.height;
 
-    std::chrono::duration<double> elapsed = end - start;
-    std::cout << "Time: " << elapsed.count() << " s\n";
+        ImageState s = {cfg.cam_pos.x, cfg.cam_pos.y,  cfg.cam_pos.z,
+                        cfg.cam_dir.x, cfg.cam_dir.y,  cfg.cam_dir.z,
+                        width_px,      height_px,      200,
+                        0.05,          (unsigned int)1};
 
-    std::filesystem::create_directories("media");
-    (void)image.saveToFile("media/blackhole.png");
-#endif
+        auto start = std::chrono::steady_clock::now();
+        auto image = create_image(0, s, skybox_img, cfg);
+
+        double r_raw = std::hypot(s.x_d, s.y_d, s.z_d);   // in units of M
+        double dist_rs = r_raw / (2.0 * blackhole::mass); // in units of r_s
+        double tf =
+            time_factor(blackhole::mass, r_raw); // pass r_raw, not dist_rs
+
+        image = add_label(image, font,
+                          "distance: " + std::to_string(dist_rs) +
+                              "r_s\ntime_factor: " + std::to_string(tf),
+                          s.height / 20, static_cast<float>(s.height) / 50.f);
+        auto end = std::chrono::steady_clock::now();
+
+        std::chrono::duration<double> elapsed = end - start;
+        std::cout << "Time: " << elapsed.count() << " s\n";
+
+        std::filesystem::create_directories("media");
+        (void)image.saveToFile("media/blackhole.png");
+    }
 
     return 0;
 }

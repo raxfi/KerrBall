@@ -60,6 +60,7 @@ disk               = on
 disk_inner_radius  = 6
 disk_outer_radius  = 22
 background         = starmap16k       # Black | starmap16k
+redshift           = off
 
 [camera]
 pos                = (-100, 0, 5)
@@ -71,6 +72,9 @@ angular_vel        = (0, 0, 0)
 mode               = image           # image | video @ 60fps
 resolution         = 192x108       # WxH or preset: 720p, 1080p, 1440p, 4k
 length_s           = 5              # video length in seconds (or 10s, 2m)
+
+[experimental]
+redshift           = off
 )";
 
 inline std::string trim(std::string s) {

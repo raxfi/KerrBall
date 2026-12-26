@@ -31,6 +31,63 @@ Vec3 toCartesian(const State& s) {
             s.r * std::sin(s.th) * std::sin(s.ph), s.r * std::cos(s.th)};
 }
 
+// This is basically lambda_obs/lambda_emit;
+double getRedshiftParam(double R_obs, double R_emit) {
+    return std::sqrt((1 - (blackhole::schwarzschildRadius / R_obs)) /
+                     (1 - (blackhole::schwarzschildRadius / R_emit)));
+}
+
+struct RGB {
+    uint8_t r, g, b;
+};
+
+RGB fakeRedshift(uint8_t r, uint8_t g, uint8_t b, float z) {
+    if (std::isnan(z) || z <= -0.99f)
+        return {0, 0, 0};
+
+    float rf = r / 255.0f;
+    float gf = g / 255.0f;
+    float bf = b / 255.0f;
+
+    float out_r, out_g, out_b;
+
+    if (z >= 0.0f) {
+        // REDSHIFT: B -> G -> R -> IR (black)
+        float s = z;
+        out_r = rf * std::exp(-s * 0.7f) +
+                gf * (1.0f - std::exp(-s * 1.2f)) * std::exp(-s * 0.4f) +
+                bf * (1.0f - std::exp(-s * 0.5f)) * std::exp(-s * 0.5f);
+
+        out_g = gf * std::exp(-s * 1.4f) +
+                bf * (1.0f - std::exp(-s * 1.5f)) * std::exp(-s * 0.9f);
+
+        out_b = bf * std::exp(-s * 2.2f);
+    } else {
+        // BLUESHIFT: R -> G -> B -> UV (black)
+        // Use -log(1 + z) so z = -0.5 behaves symmetrically to z = +1.0
+        float s = -std::log(1.0f + z);
+        out_b = bf * std::exp(-s * 0.7f) +
+                gf * (1.0f - std::exp(-s * 1.2f)) * std::exp(-s * 0.4f) +
+                rf * (1.0f - std::exp(-s * 0.5f)) * std::exp(-s * 0.5f);
+
+        out_g = gf * std::exp(-s * 1.4f) +
+                rf * (1.0f - std::exp(-s * 1.5f)) * std::exp(-s * 0.9f);
+
+        out_r = rf * std::exp(-s * 2.2f);
+    }
+
+    // Brightness scaling: dims on redshift, brightens on blueshift (capped to
+    // avoid blowing out)
+    float brightness = std::clamp(1.0f / std::pow(1.0f + z, 1.0f), 0.0f, 3.0f);
+
+    return {static_cast<uint8_t>(
+                std::clamp(out_r * brightness * 255.0f, 0.0f, 255.0f)),
+            static_cast<uint8_t>(
+                std::clamp(out_g * brightness * 255.0f, 0.0f, 255.0f)),
+            static_cast<uint8_t>(
+                std::clamp(out_b * brightness * 255.0f, 0.0f, 255.0f))};
+}
+
 bool sphere(Vec3 p0, Vec3 p1, Vec3 center, double radius) {
     Vec3 d = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
     Vec3 f = {p0.x - center.x, p0.y - center.y, p0.z - center.z};
@@ -59,7 +116,6 @@ bool accretion_disk(State p0, State p1, double r1, double r2,
     double nx = std::sin(y_angle_rad);
     double nz = std::cos(y_angle_rad);
 
-    // Signed distance to the plane whose normal is (sin(a), 0, cos(a))
     auto height_from_plane = [&](const State& s) {
         double st = std::sin(s.th);
         double x = s.r * st * std::cos(s.ph);
@@ -70,7 +126,6 @@ bool accretion_disk(State p0, State p1, double r1, double r2,
     double h0 = height_from_plane(p0);
     double h1 = height_from_plane(p1);
 
-    // Did the step cross or touch the rotated disk plane?
     if (h0 * h1 > 0.0)
         return false;
 
@@ -159,6 +214,8 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
     double y_displacement = state.y_d;
     double z_displacement = state.z_d;
 
+    double r_cam = std::hypot(x_displacement, y_displacement, z_displacement);
+
     auto [x_ang, y_ang, z_ang] =
         cfg.look_at_center
             ? look_at_angle({x_displacement, y_displacement, z_displacement},
@@ -211,13 +268,28 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
                     p.color = sf::Color::Black;
                 } else {
                     p.color = skybox(skybox_img, s.th - state.y_d, s.ph - 0.6);
+                    if (cfg.redshift) {
+                        double z = getRedshiftParam(r_cam, 100000.0) - 1;
+                        RGB newRGB =
+                            fakeRedshift(p.color.r, p.color.g, p.color.b, z);
+                        p.color = sf::Color(newRGB.r, newRGB.g, newRGB.b);
+                    }
                 }
                 break;
             }
             if (cfg.accretionDisk &&
                 accretion_disk(s, prev_state, cfg.accretionDiskInnerRadius,
                                cfg.accretionDiskOuterRadius, 0)) {
-                p.color = sf::Color(242, 28, 0);
+
+                if (cfg.redshift) {
+                    double z = getRedshiftParam(r_cam, s.r) - 1;
+
+                    RGB newRGB = fakeRedshift(242, 28, 0, z);
+
+                    p.color = sf::Color(newRGB.r, newRGB.g, newRGB.b);
+                } else {
+                    p.color = sf::Color(242, 28, 0);
+                }
                 break;
             }
         }

@@ -255,16 +255,24 @@ int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
     double vel_y = cfg.cam_vel.y;
     double vel_z = cfg.cam_vel.z;
 
+    double vel_rx = cfg.cam_angular_vel.x;
+    double vel_ry = cfg.cam_angular_vel.y;
+    double vel_rz = cfg.cam_angular_vel.z;
+
     unsigned int frames = framerate * length;
 
     double x_displacement = cfg.cam_pos.x;
     double y_displacement = cfg.cam_pos.y;
     double z_displacement = cfg.cam_pos.z;
 
+    double x_ang_d = cfg.cam_dir.x;
+    double y_ang_d = cfg.cam_dir.y;
+    double z_ang_d = cfg.cam_dir.z;
+
     double dt_vid = 1 / framerate;
     for (std::size_t goon = 0; goon < framerate * length; goon++) {
         ImageState s = {x_displacement, y_displacement, z_displacement,
-                        cfg.cam_dir.x,  cfg.cam_dir.y,  cfg.cam_dir.z,
+                        x_ang_d,        y_ang_d,        z_ang_d,
                         width,          height,         50,
                         0.05,           frames};
 
@@ -284,6 +292,10 @@ int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
         x_displacement += vel_x * dt_vid;
         y_displacement += vel_y * dt_vid;
         z_displacement += vel_z * dt_vid;
+
+        x_ang_d += vel_rx * dt_vid;
+        y_ang_d += vel_ry * dt_vid;
+        z_ang_d += vel_rz * dt_vid;
     }
 
 #ifdef _WIN32

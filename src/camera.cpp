@@ -52,7 +52,7 @@ std::vector<Particle> orthographic_camera(double distance, double size_y,
 
             State s = {pos_t, pos_r, pos_th, pos_ph,
                        vel_t, vel_r, vel_th, vel_ph};
-            particles.push_back({s, {}, sf::Color::Black});
+            particles.push_back({s, {}, std::vector<RGBA>{}});
         }
     }
 
@@ -143,7 +143,7 @@ std::vector<Particle> perspective_camera(double x, double y, double z,
 
             State s = {pos_t, pos_r, pos_th, pos_ph,
                        vel_t, vel_r, vel_th, vel_ph};
-            particles.push_back({s, {}, sf::Color::Black});
+            particles.push_back({s, {}, std::vector<RGBA>{}});
         }
     }
 

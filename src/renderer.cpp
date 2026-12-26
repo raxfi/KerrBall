@@ -1,9 +1,12 @@
 #include <SFML/Graphics.hpp>
+#include <SFML/Graphics/Texture.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 
+#include "FastNoiseLite.h"
 #include "camera.hpp"
 #include "config.hpp"
 #include "constants.hpp"
@@ -41,6 +44,8 @@ struct RGB {
     uint8_t r, g, b;
 };
 
+// Not realistic. I'll add a better system later, need to focus on the main goal
+// of this simulation for now :(
 RGB fakeRedshift(uint8_t r, uint8_t g, uint8_t b, float z) {
     if (std::isnan(z) || z <= -0.99f)
         return {0, 0, 0};
@@ -52,7 +57,6 @@ RGB fakeRedshift(uint8_t r, uint8_t g, uint8_t b, float z) {
     float out_r, out_g, out_b;
 
     if (z >= 0.0f) {
-        // REDSHIFT: B -> G -> R -> IR (black)
         float s = z;
         out_r = rf * std::exp(-s * 0.7f) +
                 gf * (1.0f - std::exp(-s * 1.2f)) * std::exp(-s * 0.4f) +
@@ -63,8 +67,6 @@ RGB fakeRedshift(uint8_t r, uint8_t g, uint8_t b, float z) {
 
         out_b = bf * std::exp(-s * 2.2f);
     } else {
-        // BLUESHIFT: R -> G -> B -> UV (black)
-        // Use -log(1 + z) so z = -0.5 behaves symmetrically to z = +1.0
         float s = -std::log(1.0f + z);
         out_b = bf * std::exp(-s * 0.7f) +
                 gf * (1.0f - std::exp(-s * 1.2f)) * std::exp(-s * 0.4f) +
@@ -76,8 +78,6 @@ RGB fakeRedshift(uint8_t r, uint8_t g, uint8_t b, float z) {
         out_r = rf * std::exp(-s * 2.2f);
     }
 
-    // Brightness scaling: dims on redshift, brightens on blueshift (capped to
-    // avoid blowing out)
     float brightness = std::clamp(1.0f / std::pow(1.0f + z, 1.0f), 0.0f, 3.0f);
 
     return {static_cast<uint8_t>(
@@ -110,9 +110,65 @@ bool sphere(Vec3 p0, Vec3 p1, Vec3 center, double radius) {
     return (t1 >= 0.0 && t1 <= 1.0) || (t2 >= 0.0 && t2 <= 1.0);
 }
 
-// phi = 0, I believe
-bool accretion_disk(State p0, State p1, double r1, double r2,
-                    double y_angle_rad = 0.1) {
+float smootherstep(float edge0, float edge1, float x) {
+    float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+}
+
+float sampleDiskLayer(const FastNoiseLite& noise, float rn, float basePhi,
+                      float diffOmega, float phase, float spiralTwist) {
+    float shearedPhi =
+        basePhi - diffOmega * (phase - 0.5f) * 4.0f - spiralTwist / rn;
+
+    float angularScale = 2.0f;
+    float radialScale = 1.2f;
+
+    float nx = std::cos(shearedPhi) * angularScale;
+    float ny = std::sin(shearedPhi) * angularScale;
+    float nz = rn * radialScale;
+
+    return noise.GetNoise(nx, ny, nz) * 0.5f + 0.5f;
+}
+
+float diskNoise(const FastNoiseLite& noise, float r, float phi, float time,
+                float r_s, config& cfg) {
+    float rn = r / r_s;
+
+    float speed = 50.0f;
+    float omega = speed * std::sqrt(1.0f / (rn * rn * rn));
+
+    float midRn =
+        0.5f * (cfg.accretionDiskInnerRadius + cfg.accretionDiskOuterRadius) /
+        r_s;
+    float baseOmega = speed * std::sqrt(1.0f / (midRn * midRn * midRn));
+    float diffOmega = omega - baseOmega;
+
+    float basePhi = phi - baseOmega * time;
+
+    float period = 3.0f;
+    float phase1 = std::fmod(time / period, 1.0f);
+    float phase2 = std::fmod(time / period + 0.5f, 1.0f);
+
+    float weight1 = 1.0f - std::abs(2.0f * phase1 - 1.0f);
+    float weight2 = 1.0f - weight1;
+
+    float spiralTwist = 12.0f;
+    float n1 =
+        sampleDiskLayer(noise, rn, basePhi, diffOmega, phase1, spiralTwist);
+    float n2 =
+        sampleDiskLayer(noise, rn, basePhi, diffOmega, phase2, spiralTwist);
+
+    float n = n1 * weight1 + n2 * weight2;
+
+    float innerFade = smootherstep(cfg.accretionDiskInnerRadius,
+                                   cfg.accretionDiskInnerRadius + 3.0, r);
+    float outerFade = 1.0f - smootherstep(cfg.accretionDiskOuterRadius - 3.0,
+                                          cfg.accretionDiskOuterRadius, r);
+
+    return n * innerFade * outerFade;
+}
+
+double accretion_disk_cross(State p0, State p1, double y_angle_rad = 0.0) {
     double nx = std::sin(y_angle_rad);
     double nz = std::cos(y_angle_rad);
 
@@ -135,12 +191,11 @@ bool accretion_disk(State p0, State p1, double r1, double r2,
 
     double r_cross = p0.r + t * (p1.r - p0.r);
 
-    return r1 < r_cross && r_cross < r2;
+    return r_cross;
 }
 
 // Warning: I gave this task to Gemini Neon, as it didn't interest me enough
-sf::Color skybox(const sf::Image& sky, double th, double ph,
-                 double roll_deg = 0.0) {
+RGBA skybox(const sf::Image& sky, double th, double ph, double roll_deg = 0.0) {
     auto [w, h] = sky.getSize();
 
     if (roll_deg != 0.0) {
@@ -205,7 +260,7 @@ sf::Color skybox(const sf::Image& sky, double th, double ph,
 
     return {lerp_channel(c00.r, c10.r, c01.r, c11.r),
             lerp_channel(c00.g, c10.g, c01.g, c11.g),
-            lerp_channel(c00.b, c10.b, c01.b, c11.b)};
+            lerp_channel(c00.b, c10.b, c01.b, c11.b), 255};
 }
 
 const sf::Image create_image(std::size_t goon, ImageState& state,
@@ -213,6 +268,12 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
     double x_displacement = state.x_d;
     double y_displacement = state.y_d;
     double z_displacement = state.z_d;
+
+    FastNoiseLite noise(1337);
+    noise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+    noise.SetFractalType(FastNoiseLite::FractalType_FBm);
+    noise.SetFractalOctaves(5);
+    noise.SetFrequency(1.0f);
 
     double r_cam = std::hypot(x_displacement, y_displacement, z_displacement);
 
@@ -259,38 +320,54 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
                 s.ph += M_PI;
             }
             if (s.r <= schwarzschildRadius * 1.05) {
-                p.color = sf::Color::Black;
+                p.colors.push_back(RGBA{0, 0, 0, 255});
                 break;
             }
 
             if (s.r >= max_r) {
                 if (cfg.bg == Background::Black) {
-                    p.color = sf::Color::Black;
+                    p.colors.push_back(RGBA{0, 0, 0, 255});
                 } else {
-                    p.color = skybox(skybox_img, s.th - state.y_d, s.ph - 0.6);
+                    RGBA col = skybox(skybox_img, s.th, s.ph - 0.6);
                     if (cfg.redshift) {
                         double z = getRedshiftParam(r_cam, 100000.0) - 1;
-                        RGB newRGB =
-                            fakeRedshift(p.color.r, p.color.g, p.color.b, z);
-                        p.color = sf::Color(newRGB.r, newRGB.g, newRGB.b);
+                        RGB newRGB = fakeRedshift(col.r, col.g, col.b, z);
+                        p.colors.push_back({newRGB.r, newRGB.g, newRGB.b, 255});
+                    } else {
+                        p.colors.push_back(col);
                     }
                 }
                 break;
             }
-            if (cfg.accretionDisk &&
-                accretion_disk(s, prev_state, cfg.accretionDiskInnerRadius,
-                               cfg.accretionDiskOuterRadius, 0)) {
+
+            double r_cross = accretion_disk_cross(s, prev_state, 0);
+            if (cfg.accretionDisk && cfg.accretionDiskInnerRadius < r_cross &&
+                r_cross < cfg.accretionDiskOuterRadius) {
 
                 if (cfg.redshift) {
-                    double z = getRedshiftParam(r_cam, s.r) - 1;
+                    double z = getRedshiftParam(r_cam, r_cross) - 1;
 
-                    RGB newRGB = fakeRedshift(242, 28, 0, z);
+                    RGB newRGB = fakeRedshift(209, 72, 31, z);
 
-                    p.color = sf::Color(newRGB.r, newRGB.g, newRGB.b);
+                    float alpha =
+                        2.f * 255.0f *
+                        diskNoise(noise, r_cross, s.ph,
+                                  static_cast<float>(goon) / state.frames,
+                                  blackhole::schwarzschildRadius, cfg);
+                    auto a = static_cast<std::uint8_t>(
+                        std::clamp(alpha, 0.0f, 255.0f));
+
+                    p.colors.push_back(RGBA{newRGB.r, newRGB.g, newRGB.b, a});
                 } else {
-                    p.color = sf::Color(242, 28, 0);
+                    float alpha =
+                        2.f * 255.0f *
+                        diskNoise(noise, r_cross, s.ph,
+                                  static_cast<float>(goon) / state.frames,
+                                  blackhole::schwarzschildRadius, cfg);
+                    auto a = static_cast<std::uint8_t>(
+                        std::clamp(alpha, 0.0f, 255.0f));
+                    p.colors.push_back({209, 72, 31, a});
                 }
-                break;
             }
         }
 
@@ -303,9 +380,15 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
 
     for (std::size_t i = 0; i < particles.size(); i++) {
         Particle& p = particles[i];
+
+        RGBA c_sum{0, 0, 0, 0};
+        for (RGBA col : p.colors) {
+            c_sum = c_sum + col;
+        }
+
         image.setPixel({static_cast<unsigned int>(i / state.height),
                         static_cast<unsigned int>(i % state.height)},
-                       p.color);
+                       {c_sum.r, c_sum.g, c_sum.b});
     }
     return image;
 }

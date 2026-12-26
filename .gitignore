@@ -12,3 +12,4 @@ build-win/
 dist-win/
 compile_commands.json
 latex/
+compile

@@ -226,12 +226,10 @@ sf::Image add_label(const sf::Image& img, const sf::Font& font,
     return rt.getTexture().copyToImage();
 }
 
-sf::Image
-add_watermark(const sf::Image& img, const sf::Font& font,
-              unsigned int size = 14, float margin = 12.f,
-              std::uint8_t alpha = 80,
-              const sf::String& label =
-                  "KerrBall beta v1.2, Rafal Kurkowski, 2026, MIT License") {
+sf::Image add_watermark(
+    const sf::Image& img, const sf::Font& font, unsigned int size = 14,
+    float margin = 12.f, std::uint8_t alpha = 80,
+    const sf::String& label = "KerrBall beta v1.2, @raxfi, 2026, MIT License") {
     sf::RenderTexture rt(img.getSize());
 
     sf::Texture tex(img);
@@ -503,10 +501,11 @@ int main() {
         double tf =
             time_factor(blackhole::mass, r_raw); // pass r_raw, not dist_rs
 
-        image = add_label(image, font,
-                          "distance: " + std::to_string(dist_rs) +
-                              "r_s\ntime_factor: " + std::to_string(tf),
-                          s.height / 20, static_cast<float>(s.height) / 50.f);
+        // image = add_label(image, font,
+        //                   "distance: " + std::to_string(dist_rs) +
+        //                       "r_s\ntime_factor: " + std::to_string(tf),
+        //                   s.height / 20, static_cast<float>(s.height)
+        //                   / 50.f);
         image = add_watermark(image, font, s.height / 40,
                               static_cast<float>(s.height) / 60.f);
         auto end = std::chrono::steady_clock::now();

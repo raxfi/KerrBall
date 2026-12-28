@@ -44,8 +44,12 @@ struct RGB {
     uint8_t r, g, b;
 };
 
+struct HDR {
+    float r, g, b;
+};
+
 // Not realistic. I'll add a better system later, need to focus on the main goal
-// of this simulation for now :(
+// of this simulation project for now :(
 RGB fakeRedshift(uint8_t r, uint8_t g, uint8_t b, float z) {
     if (std::isnan(z) || z <= -0.99f)
         return {0, 0, 0};
@@ -86,6 +90,75 @@ RGB fakeRedshift(uint8_t r, uint8_t g, uint8_t b, float z) {
                 std::clamp(out_g * brightness * 255.0f, 0.0f, 255.0f)),
             static_cast<uint8_t>(
                 std::clamp(out_b * brightness * 255.0f, 0.0f, 255.0f))};
+}
+
+// After Shakura-Sunyaev
+double radialTemp(double r, double r_in, double t_max = 6500.0) {
+    if (r <= r_in)
+        return 0.0;
+
+    double u = r_in / r;
+    double sqrt_u = std::sqrt(u);
+
+    double factor = std::sqrt(u * std::sqrt(u * (1.0 - sqrt_u)));
+    return (t_max / 0.488) * factor;
+}
+
+// Tanner Helland's blackbody approximation (valid for 1,000 K - 40,000 K)
+RGB kelvinToRGB(double kelvin) {
+    double temp = std::clamp(kelvin, 1000.0, 40000.0) / 100.0;
+    double r, g, b;
+
+    if (temp <= 66.0) {
+        r = 255.0;
+        g = 99.4708025861 * std::log(temp) - 161.1195681661;
+        b = (temp <= 19.0)
+                ? 0.0
+                : 138.5177312231 * std::log(temp - 10.0) - 305.0447927307;
+    } else {
+        r = 329.698727446 * std::pow(temp - 60.0, -0.1332047592);
+        g = 288.1221695283 * std::pow(temp - 60.0, -0.0755148492);
+        b = 255.0;
+    }
+
+    return {static_cast<uint8_t>(std::clamp(r, 0.0, 255.0)),
+            static_cast<uint8_t>(std::clamp(g, 0.0, 255.0)),
+            static_cast<uint8_t>(std::clamp(b, 0.0, 255.0))};
+}
+
+// Imma use the gamma=2.2 approximation
+HDR shadeDisk(double T, double T_ref = 3500.0) {
+    if (T <= 0.0)
+        return {0.0f, 0.0f, 0.0f};
+
+    RGB base = kelvinToRGB(T);
+
+    float r = std::pow(base.r / 255.0f, 2.2f);
+    float g = std::pow(base.g / 255.0f, 2.2f);
+    float b = std::pow(base.b / 255.0f, 2.2f);
+
+    // 2. Stefan-Boltzmann radiance scaling
+    float intensity = std::pow(static_cast<float>(T / T_ref), 4.0f);
+
+    return {r * intensity, g * intensity, b * intensity};
+}
+
+inline std::uint8_t linear2sRGBByte(float x, float exposure = 1.3f) {
+    x = std::max(0.0f, x) * exposure;
+
+    float mapped = x / (1.0f + x);
+
+    float srgb = (mapped <= 0.0031308f)
+                     ? 12.92f * mapped
+                     : 1.055f * std::pow(mapped, 1.0f / 2.4f) - 0.055f;
+
+    srgb = std::clamp(srgb, 0.0f, 1.0f);
+    return static_cast<std::uint8_t>(srgb * 255.0f + 0.5f);
+}
+
+RGB hdr2sRGB(const HDR& hdr, float exposure = 1.0f) {
+    return {linear2sRGBByte(hdr.r, exposure), linear2sRGBByte(hdr.g, exposure),
+            linear2sRGBByte(hdr.b, exposure)};
 }
 
 bool sphere(Vec3 p0, Vec3 p1, Vec3 center, double radius) {
@@ -343,11 +416,15 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
             double r_cross = accretion_disk_cross(s, prev_state, 0);
             if (cfg.accretionDisk && cfg.accretionDiskInnerRadius < r_cross &&
                 r_cross < cfg.accretionDiskOuterRadius) {
+                double temp = radialTemp(r_cross, cfg.accretionDiskInnerRadius);
+                // RGB col = kelvinToRGB(temp);
+                HDR diskHDR = shadeDisk(temp);
+                RGB col = hdr2sRGB(diskHDR);
 
                 if (cfg.redshift) {
                     double z = getRedshiftParam(r_cam, r_cross) - 1;
 
-                    RGB newRGB = fakeRedshift(209, 72, 31, z);
+                    RGB newRGB = fakeRedshift(col.r, col.g, col.b, z);
 
                     float alpha =
                         2.f * 255.0f *
@@ -366,7 +443,7 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
                                   blackhole::schwarzschildRadius, cfg);
                     auto a = static_cast<std::uint8_t>(
                         std::clamp(alpha, 0.0f, 255.0f));
-                    p.colors.push_back({209, 72, 31, a});
+                    p.colors.push_back({col.r, col.g, col.b, a});
                 }
             }
         }

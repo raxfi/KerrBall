@@ -13,3 +13,4 @@ dist-win/
 compile_commands.json
 latex/
 compile
+output/

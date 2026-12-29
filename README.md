@@ -1,6 +1,6 @@
-# KerrBall: Relativistic Black Hole Raytracer (beta v1.2)
+# KerrBall: Relativistic Black Hole Raytracer (v0.1)
 
-This software allows you to render the gravitational lensing as well as a thin accretion disk around a Black Hole using Einstein's General Theory of Relativity and Schwarzschild's derived metric. (The name "Kerr" is in the name, but it hasn't been yet implemented. Hence "beta").
+This software allows you to render the gravitational lensing as well as a thin accretion disk around a Black Hole using Einstein's General Theory of Relativity and Kerr's derived metric.
 
 ![Kerrball Black Hole Render](example_media/blackhole.png)
 
@@ -10,13 +10,13 @@ KerrBall is a raytracer, which basically means that it traces the trajectories o
 
 ## Physical Accuracy
 
-KerrBall uses the RK4 method to evaluate the differential equations of the geodesics in the Schwarzschild spacetime. This method is way slower than real-time GPU shaders for Black Holes, you'd see in Blender for example, but it reduces rounding errors and produces better accuracy. This allows us to resolve many layers of the infinitely recurring photon rings near the shadow of a Black Hole
+KerrBall uses the RK4 method to evaluate the differential equations of the geodesics in the Kerr spacetime. This method is way slower than real-time GPU shaders for Black Holes, you'd see in Blender for example. It learned that it is possible to GPU accelerate it, but that's left for the v1.0 version probably.
 
 ![Photon Ring](example_media/blackhole_photonring_7k.png)
 
 ## Physics and Physical Models
 
-- The raytracer uses the geodesic equation with substituted Christoffel Symbols for the Schwarzschild-spacetime.
+- The raytracer uses Kerr-Schild coordinates along with Hamiltonian mechanics to calculate the geodesics of light particles
 - Gravitational redshift is simulated using standard textbook formulas. Although the actual image redshift is broadly imitated by an sRGB transformation (the function is accordingly called fakeRedshift())
 - The accretion disk's texture is modelled using fractal noise provided by FastNoiseLite.h. The settings and details are in the source code in src/renderer.cpp
 - The accretion disk's temperature shade is made using the Shakura-Sunyaev thin-disk model while the on-screen hues blackbody are approximated using Tanner Helland's blackbody approximation.
@@ -25,7 +25,7 @@ KerrBall uses the RK4 method to evaluate the differential equations of the geode
 
 ## How did I even get this idea?
 
-This idea started in august 2026 where I unironically stumbled upon Black Hole edits and became inspired to make my own raytracer. As I had previous experience with General Relativity (because I was a curious lil guy), I then proceeded to re-learn the core ideas and the mathematics behind it but I gave up shortly after. For a couple of months a directory named "bhs", standing for "Black Hole Simulator", was collecting dust inside my file tree. Then in november I wanted to hand something in for a German youth science competition, "Jugend Forscht", and I found this "bhs" directory. I thought that I could maybe do some research involving Black Holes as I've already made a Black Hole simu-... then I remembered that I never really started. Around december 16th I started working on the project while I was, again, re-learning a lot of the physics. With some free days in between I achieved my first semi-professional looking render on december 26th during my trip to Poland. 
+This idea started in august 2026 where I unironically stumbled upon Black Hole edits and became inspired to make my own raytracer. As I had previous experience with General Relativity (because I was a curious lil guy), I then proceeded to re-learn the core ideas and the mathematics behind it but I gave up shortly after. For a couple of months a directory named "bhs", standing for "Black Hole Simulator", was collecting dust inside my file tree. Then in november I wanted to hand something in for a German youth science competition, "Jugend Forscht", and I found this "bhs" directory. I thought that I could maybe do some research involving Black Holes as I've already made a Black Hole simu-... then I remembered that I never really started. Around december 16th I started working on the project while I was, again, re-learning a lot of the physics. With some free days in between I achieved my first semi-professional looking render on december 26th during my trip to Poland. On december 28th I finally implemented the Kerr metric, finally giving the name "KerrBall" its purpose.
 
 
 ## How to use this

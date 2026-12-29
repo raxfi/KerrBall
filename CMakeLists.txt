@@ -58,3 +58,10 @@ elseif(CMAKE_CROSSCOMPILING)
 else()
     target_compile_options(kerrball PRIVATE -fwrapv $<$<CONFIG:Release>:-O3 -march=native>)
 endif()
+
+if(UNIX AND NOT APPLE)
+    set_target_properties(kerrball PROPERTIES
+        BUILD_RPATH "/home/rafal/SFML-3.0.2/lib"
+    )
+    target_link_options(kerrball PRIVATE "-Wl,--disable-new-dtags")
+endif()

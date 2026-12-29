@@ -29,11 +29,6 @@ struct ImageState {
     unsigned int frames;
 };
 
-Vec3 toCartesian(const State& s) {
-    return {s.r * std::sin(s.th) * std::cos(s.ph),
-            s.r * std::sin(s.th) * std::sin(s.ph), s.r * std::cos(s.th)};
-}
-
 // This is basically lambda_obs/lambda_emit;
 double getRedshiftParam(double R_obs, double R_emit) {
     return std::sqrt((1 - (blackhole::schwarzschildRadius / R_obs)) /
@@ -241,30 +236,31 @@ float diskNoise(const FastNoiseLite& noise, float r, float phi, float time,
     return n * innerFade * outerFade;
 }
 
-double accretion_disk_cross(State p0, State p1, double y_angle_rad = 0.0) {
+double accretion_disk_cross(const State& p0, const State& p1,
+                            double y_angle_rad = 0.0) {
     double nx = std::sin(y_angle_rad);
     double nz = std::cos(y_angle_rad);
 
-    auto height_from_plane = [&](const State& s) {
-        double st = std::sin(s.th);
-        double x = s.r * st * std::cos(s.ph);
-        double z = s.r * std::cos(s.th);
-        return x * nx + z * nz;
-    };
-
-    double h0 = height_from_plane(p0);
-    double h1 = height_from_plane(p1);
+    double h0 = p0.x * nx + p0.z * nz;
+    double h1 = p1.x * nx + p1.z * nz;
 
     if (h0 * h1 > 0.0)
-        return false;
+        return 0.0;
 
     double dh = h1 - h0;
     double t = (std::abs(dh) < 1e-12) ? 0.5 : (-h0 / dh);
     t = std::clamp(t, 0.0, 1.0);
 
-    double r_cross = p0.r + t * (p1.r - p0.r);
+    double x_cross = p0.x + t * (p1.x - p0.x);
+    double y_cross = p0.y + t * (p1.y - p0.y);
+    double z_cross = p0.z + t * (p1.z - p0.z);
 
-    return r_cross;
+    const double a = blackhole::spin;
+    double rho2 = x_cross * x_cross + y_cross * y_cross + z_cross * z_cross;
+    double u = rho2 - a * a;
+    double r2 = 0.5 * (u + std::sqrt(u * u + 4.0 * a * a * z_cross * z_cross));
+
+    return std::sqrt(r2);
 }
 
 // Warning: I gave this task to Gemini Neon, as it didn't interest me enough
@@ -336,6 +332,8 @@ RGBA skybox(const sf::Image& sky, double th, double ph, double roll_deg = 0.0) {
             lerp_channel(c00.b, c10.b, c01.b, c11.b), 255};
 }
 
+inline const double distance(State& s) { return std::hypot(s.x, s.y, s.z); }
+
 const sf::Image create_image(std::size_t goon, ImageState& state,
                              const sf::Image& skybox_img, config& cfg) {
     double x_displacement = state.x_d;
@@ -368,40 +366,58 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
 
     double dt = state.dt;
 
+    const double M = blackhole::mass;
+    const double a = blackhole::spin;
+    const double disc = M * M - a * a;
+    const double r_horizon = (disc >= 0.0) ? (M + std::sqrt(disc)) : 0.0;
+
+    double r_plus =
+        blackhole::mass + std::sqrt(blackhole::mass * blackhole::mass -
+                                    blackhole::spin * blackhole::spin);
+    const double r_stop = r_plus * 1.01;
+
 #pragma omp parallel for schedule(dynamic)
     for (std::ptrdiff_t i = 0;
          i < static_cast<std::ptrdiff_t>(particles.size()); ++i) {
         Particle& p = particles[i];
         State& s = p.s;
 
+        double rho2 = s.x * s.x + s.y * s.y + s.z * s.z;
+        double u = rho2 - a * a;
+        double r =
+            std::sqrt(0.5 * (u + std::sqrt(u * u + 4.0 * a * a * s.z * s.z)));
         for (int lol = 0; lol < 160000; lol++) {
-            double sin_th = std::abs(std::sin(s.th));
+
             double dt =
-                std::clamp(state.dt * (s.r - schwarzschildRadius), 0.001, 0.3);
-            if (sin_th < 0.05) {
-                dt = std::min(dt, std::max(state.dt * sin_th, 0.00002));
-            }
+                std::clamp(state.dt * (r - schwarzschildRadius), 0.001, 1.0);
             State prev_state = s;
+
             s = step(s, dt);
-            if (s.th < 0.0) {
-                s.th = -s.th;
-                s.vth = -s.vth;
-                s.ph += M_PI;
-            } else if (s.th > M_PI) {
-                s.th = 2.0 * M_PI - s.th;
-                s.vth = -s.vth;
-                s.ph += M_PI;
-            }
-            if (s.r <= schwarzschildRadius * 1.05) {
+
+            rho2 = s.x * s.x + s.y * s.y + s.z * s.z;
+            u = rho2 - a * a;
+            r = std::sqrt(0.5 *
+                          (u + std::sqrt(u * u + 4.0 * a * a * s.z * s.z)));
+
+            if (r <= r_stop) {
                 p.colors.push_back(RGBA{0, 0, 0, 255});
                 break;
             }
 
-            if (s.r >= max_r) {
+            const double H =
+                evalH(s.x, s.y, s.z, s.pt, s.px, s.py, s.pz, blackhole::spin);
+            if (H > blackhole::max_H)
+                blackhole::max_H = H;
+
+            if (r >= max_r) {
                 if (cfg.bg == Background::Black) {
                     p.colors.push_back(RGBA{0, 0, 0, 255});
                 } else {
-                    RGBA col = skybox(skybox_img, s.th, s.ph - 0.6);
+                    const double dist = distance(s);
+                    const double th = std::acos(s.z / dist);
+                    const double ph = std::atan2(s.y, s.x);
+
+                    RGBA col = skybox(skybox_img, th, ph);
                     if (cfg.redshift) {
                         double z = getRedshiftParam(r_cam, 100000.0) - 1;
                         RGB newRGB = fakeRedshift(col.r, col.g, col.b, z);
@@ -421,6 +437,8 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
                 HDR diskHDR = shadeDisk(temp);
                 RGB col = hdr2sRGB(diskHDR);
 
+                const double ph = std::atan2(s.y, s.x);
+
                 if (cfg.redshift) {
                     double z = getRedshiftParam(r_cam, r_cross) - 1;
 
@@ -428,7 +446,7 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
 
                     float alpha =
                         2.f * 255.0f *
-                        diskNoise(noise, r_cross, s.ph,
+                        diskNoise(noise, r_cross, ph,
                                   static_cast<float>(goon) / state.frames,
                                   blackhole::schwarzschildRadius, cfg);
                     auto a = static_cast<std::uint8_t>(
@@ -438,7 +456,7 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
                 } else {
                     float alpha =
                         2.f * 255.0f *
-                        diskNoise(noise, r_cross, s.ph,
+                        diskNoise(noise, r_cross, ph,
                                   static_cast<float>(goon) / state.frames,
                                   blackhole::schwarzschildRadius, cfg);
                     auto a = static_cast<std::uint8_t>(

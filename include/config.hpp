@@ -15,6 +15,7 @@ enum Background { Black, starmap16k, starmap6k };
 
 struct config {
     double mass;
+    double spin;
     bool accretionDisk;
     double accretionDiskInnerRadius;
     double accretionDiskOuterRadius;
@@ -338,6 +339,7 @@ inline void writeDefaultConfig(const std::string& filename) {
 inline config defaultConfig() {
     config c{};
     c.mass = 1.0;
+    c.spin = 0.0;
     c.accretionDisk = true;
     c.accretionDiskInnerRadius = 5.0;
     c.accretionDiskOuterRadius = 16.0;
@@ -403,6 +405,8 @@ inline config parseConfig(const std::string& filename = "kerrball.config") {
 
         if (key == "mass") {
             cfg.mass = parseNumber(val, lineNo);
+        } else if (key == "spin") {
+            cfg.spin = parseNumber(val, lineNo);
         } else if (key == "accretiondisk" || key == "disk") {
             cfg.accretionDisk = parseBool(val, lineNo);
         } else if (key == "accretiondiskinnerradius" ||

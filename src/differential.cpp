@@ -26,16 +26,18 @@ std::pair<double, double> cart2polar(sf::Vector2<double> pos) {
 }
 
 struct State {
-    double t, r, th, ph, vt, vr, vth, vph;
+    double t, x, y, z;
+    double pt, px, py, pz;
 };
 
 State operator+(const State& a, const State& b) {
-    return {a.t + b.t,   a.r + b.r,   a.th + b.th,   a.ph + b.ph,
-            a.vt + b.vt, a.vr + b.vr, a.vth + b.vth, a.vph + b.vph};
+    return {a.t + b.t,   a.x + b.x,   a.y + b.y,   a.z + b.z,
+            a.pt + b.pt, a.px + b.px, a.py + b.py, a.pz + b.pz};
 }
+
 State operator*(const State& s, double h) {
-    return {s.t * h,  s.r * h,  s.th * h,  s.ph * h,
-            s.vt * h, s.vr * h, s.vth * h, s.vph * h};
+    return {s.t * h,  s.x * h,  s.y * h,  s.z * h,
+            s.pt * h, s.px * h, s.py * h, s.pz * h};
 }
 
 struct RGBA {
@@ -72,52 +74,82 @@ struct Particle {
     std::vector<RGBA> colors;
 };
 
-// Makes use of my terminal emulator's ability to print "[symbol] dot" with the
-// dot above the symbol and similar. May not work for everyone though
-void printState(const State& s) {
-    std::cout << std::fixed << std::setprecision(4)
-              << "Pos:  t = " << std::setw(9) << s.t
-              << " | r = " << std::setw(9) << s.r << " | θ = " << std::setw(9)
-              << s.th << " | φ = " << std::setw(9) << s.ph << "\n"
-              << "Vel:  t\u0307 = " << std::setw(9) << s.vt
-              << " | r\u0307 = " << std::setw(9) << s.vr
-              << " | θ\u0307 = " << std::setw(9) << s.vth
-              << " | φ\u0307 = " << std::setw(9) << s.vph << "\n\n";
+double evalH(double x, double y, double z, double pt, double px, double py,
+             double pz, double a) {
+    double rho2 = x * x + y * y + z * z;
+    double u = rho2 - a * a;
+    double r2 = 0.5 * (u + std::sqrt(u * u + 4.0 * a * a * z * z));
+    double r = std::sqrt(r2);
+
+    double f = (2.0 * r2 * r) / (r2 * r2 + a * a * z * z);
+
+    double inv_r2_a2 = 1.0 / (r2 + a * a);
+    double lx = (r * x + a * y) * inv_r2_a2;
+    double ly = (r * y - a * x) * inv_r2_a2;
+    double lz = z / r;
+
+    double L = -pt + lx * px + ly * py + lz * pz;
+
+    return 0.5 * (-pt * pt + px * px + py * py + pz * pz) - 0.5 * f * L * L;
 }
 
-// Solutions to the geodesic equation in the schwarzschild metric
+// Hamiltionian method
 State getDerivative(const State& s) {
     State deriv;
 
-    deriv.t = s.vt;
-    deriv.r = s.vr;
-    deriv.th = s.vth;
-    deriv.ph = s.vph;
+    const double a = blackhole::spin;
+    const double a2 = a * a;
 
-    const double rs = schwarzschildRadius;
-    if (s.r <= rs * 1.001) {
-        return {0, 0, 0, 0, 0, 0, 0, 0};
-    }
+    const double rho2 = s.x * s.x + s.y * s.y + s.z * s.z;
+    const double u = rho2 - a2;
+    const double r2 = 0.5 * (u + std::sqrt(u * u + 4.0 * a2 * s.z * s.z));
+    const double r = std::sqrt(r2);
+    const double r3 = r2 * r;
+    const double r4 = r2 * r2;
 
-    const double f = 1 - rs / s.r;
+    const double D = r4 + a2 * s.z * s.z;
+    const double inv_D = 1.0 / D;
+    const double f = 2.0 * r3 * inv_D;
 
-    double sin_th = std::sin(s.th);
-    if (std::abs(sin_th) < 1e-6) {
-        sin_th = (sin_th >= 0.0) ? 1e-6 : -1e-6;
-    }
+    const double inv_r2_a2 = 1.0 / (r2 + a2);
+    const double inv_r = 1.0 / r;
+    const double lx = (r * s.x + a * s.y) * inv_r2_a2;
+    const double ly = (r * s.y - a * s.x) * inv_r2_a2;
+    const double lz = s.z * inv_r;
 
-    double cos_th = std::cos(s.th);
+    const double L = -s.pt + lx * s.px + ly * s.py + lz * s.pz;
+    const double fL = f * L;
 
-    deriv.vt = -rs / (s.r * s.r * f) * s.vt * s.vr;
-    deriv.vr = -rs * f / (2.0 * s.r * s.r) * s.vt * s.vt +
-               rs / (2.0 * s.r * s.r * f) * s.vr * s.vr +
-               s.r * f * (s.vth * s.vth + sin_th * sin_th * s.vph * s.vph);
+    deriv.t = -s.pt + f * L;
+    deriv.x = s.px - f * L * lx;
+    deriv.y = s.py - f * L * ly;
+    deriv.z = s.pz - f * L * lz;
 
-    deriv.vth = -2.0 / s.r * s.vr * s.vth + sin_th * cos_th * s.vph * s.vph;
+    // TODO: Read up on that
+    const double dr_dx = (r3 * s.x) * inv_D;
+    const double dr_dy = (r3 * s.y) * inv_D;
+    const double dr_dz = (r * (r2 + a2) * s.z) * inv_D;
 
-    deriv.vph =
-        -2.0 / s.r * s.vr * s.vph - 2.0 * (cos_th / sin_th) * s.vth * s.vph;
-    2.0 * (cos_th / sin_th) * s.vth* s.vph;
+    const double inv_D2 = inv_D * inv_D;
+    const double df_dr = 2.0 * r2 * (3.0 * a2 * s.z * s.z - r4) * inv_D2;
+    const double df_dx = df_dr * dr_dx;
+    const double df_dy = df_dr * dr_dy;
+    const double df_dz = df_dr * dr_dz - (4.0 * a2 * r3 * s.z) * inv_D2;
+
+    const double dL_dr =
+        (s.px * (s.x - 2.0 * r * lx) + s.py * (s.y - 2.0 * r * ly)) *
+            inv_r2_a2 -
+        (s.pz * lz) * inv_r;
+
+    const double dL_dx = (r * s.px - a * s.py) * inv_r2_a2 + dL_dr * dr_dx;
+    const double dL_dy = (a * s.px + r * s.py) * inv_r2_a2 + dL_dr * dr_dy;
+    const double dL_dz = s.pz * inv_r + dL_dr * dr_dz;
+
+    const double half_L2 = 0.5 * L * L;
+    deriv.pt = 0.0;
+    deriv.px = half_L2 * df_dx + fL * dL_dx;
+    deriv.py = half_L2 * df_dy + fL * dL_dy;
+    deriv.pz = half_L2 * df_dz + fL * dL_dz;
 
     return deriv;
 }
@@ -129,31 +161,4 @@ State step(const State& s, double dt) {
     State k4 = getDerivative(s + k3 * dt);
 
     return s + (k1 + k2 * 2.0 + k3 * 2.0 + k4) * (dt / 6.0);
-}
-
-void calculate_ray() {
-    const double schwarzschildRadius = 1.0; // m
-    const double mass = 6.7329e+26;         // kg
-    const double standardGravity = G * mass;
-    float scalingFactor = 20.0; // pixels/m
-
-    double pos_t = 0;
-    double pos_r = 10;
-    double pos_th = 0;
-
-    double f = 1 - schwarzschildRadius / pos_r;
-
-    double dist = (3.0 * std::sqrt(3.0) / 2) - 0.005963524;
-    double alpha = std::asin(dist / pos_r);
-    double vel_r = -c * std::cos(alpha);
-    double vel_th = (c * std::sin(alpha)) / pos_r;
-    double vel_t = get_init_time_vel(f, vel_r, pos_r, vel_th, pos_th, 0.0);
-    sf::Vector2<double> pos = {pos_r * std::cos(pos_th),
-                               pos_r * std::sin(pos_th)};
-
-    State s = {pos_t, pos_r, pos_th, 0, vel_t, vel_r, vel_th, 0};
-    while (1) {
-        s = step(s, 1e-9);
-        printState(s);
-    }
 }

@@ -24,7 +24,8 @@ inline constexpr double c = 299792458;
 } // namespace globals
 
 namespace blackhole {
-inline double kerr_spin = 0.9;
+inline double spin = 0.9;
 inline double mass = 1; // unit mass
 inline double schwarzschildRadius = 2 * globals::G / (globals::c * globals::c);
+inline double max_H = 0;
 } // namespace blackhole

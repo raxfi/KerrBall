@@ -5,6 +5,8 @@
 #include <cmath>
 #include <deque>
 
+#include "graphics.hpp"
+
 std::pair<double, double> cart2polar(sf::Vector2<double> pos);
 
 struct State {
@@ -16,19 +18,10 @@ State operator+(const State& a, const State& b);
 
 State operator*(const State& s, double h);
 
-struct RGBA {
-    std::uint8_t r;
-    std::uint8_t g;
-    std::uint8_t b;
-    std::uint8_t a;
-};
-
-RGBA operator+(const RGBA& fg, const RGBA& bg);
-
 struct Particle {
     State s;
     std::deque<sf::Vector2<double>> trail;
-    std::vector<RGBA> colors;
+    std::vector<HDR> hdr;
 };
 
 double evalH(double x, double y, double z, double pt, double px, double py,

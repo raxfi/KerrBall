@@ -34,6 +34,7 @@ add_executable(kerrball
     src/math.cpp
     src/camera.cpp
     src/renderer.cpp
+    src/graphics.cpp
 )
 
 target_include_directories(kerrball PRIVATE include)

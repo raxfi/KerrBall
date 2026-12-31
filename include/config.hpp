@@ -403,9 +403,7 @@ inline config parseConfig(const std::string& filename = "kerrball.config") {
         std::string val = trim(line.substr(eq + 1));
         std::string fullKey = section.empty() ? key : (section + "." + key);
 
-        if (key == "mass") {
-            cfg.mass = parseNumber(val, lineNo);
-        } else if (key == "spin") {
+        if (key == "spin") {
             cfg.spin = parseNumber(val, lineNo);
         } else if (key == "accretiondisk" || key == "disk") {
             cfg.accretionDisk = parseBool(val, lineNo);

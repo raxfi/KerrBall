@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <experimental/filesystem>
 #include <iostream>
 
 #include "FastNoiseLite.h"
@@ -11,6 +12,7 @@
 #include "config.hpp"
 #include "constants.hpp"
 #include "differential.hpp"
+#include "graphics.hpp"
 
 using blackhole::schwarzschildRadius;
 using globals::max_r;
@@ -35,56 +37,65 @@ double getRedshiftParam(double R_obs, double R_emit) {
                      (1 - (blackhole::schwarzschildRadius / R_emit)));
 }
 
-struct RGB {
-    uint8_t r, g, b;
-};
+double keplerianRedshiftParam(double R_obs, double z_obs, double R_emit,
+                              double neg_gtt_obs, double b_ray,
+                              double s = 1.0) {
+    if (neg_gtt_obs <= 0.0)
+        return 0.0;
 
-struct HDR {
-    float r, g, b;
-};
+    double M = blackhole::mass;
+    double a = blackhole::spin;
+    double sqrtM = std::sqrt(M);
 
-// Not realistic. I'll add a better system later, need to focus on the main goal
-// of this simulation project for now :(
-RGB fakeRedshift(uint8_t r, uint8_t g, uint8_t b, float z) {
-    if (std::isnan(z) || z <= -0.99f)
-        return {0, 0, 0};
+    double angularVel =
+        s * sqrtM / (std::pow(R_emit, 3.0 / 2.0) + s * a * sqrtM);
 
-    float rf = r / 255.0f;
-    float gf = g / 255.0f;
-    float bf = b / 255.0f;
+    double sqrtMr3 = sqrtM / std::sqrt(R_emit * R_emit * R_emit);
+    double ut_emit_denom_sq = 1 - 3 * M / R_emit + 2 * s * a * sqrtMr3;
+    if (ut_emit_denom_sq <= 0.0)
+        return 0.0;
 
-    float out_r, out_g, out_b;
+    double ut_emit = (1 + s * a * sqrtMr3) / std::sqrt(ut_emit_denom_sq);
 
-    if (z >= 0.0f) {
-        float s = z;
-        out_r = rf * std::exp(-s * 0.7f) +
-                gf * (1.0f - std::exp(-s * 1.2f)) * std::exp(-s * 0.4f) +
-                bf * (1.0f - std::exp(-s * 0.5f)) * std::exp(-s * 0.5f);
+    double doppler = 1.0 + angularVel * b_ray;
+    if (doppler <= 0.0)
+        return 0.0;
 
-        out_g = gf * std::exp(-s * 1.4f) +
-                bf * (1.0f - std::exp(-s * 1.5f)) * std::exp(-s * 0.9f);
+    double g_inv = std::sqrt(neg_gtt_obs) * ut_emit * doppler;
 
-        out_b = bf * std::exp(-s * 2.2f);
-    } else {
-        float s = -std::log(1.0f + z);
-        out_b = bf * std::exp(-s * 0.7f) +
-                gf * (1.0f - std::exp(-s * 1.2f)) * std::exp(-s * 0.4f) +
-                rf * (1.0f - std::exp(-s * 0.5f)) * std::exp(-s * 0.5f);
+    return 1 / g_inv;
+}
 
-        out_g = gf * std::exp(-s * 1.4f) +
-                rf * (1.0f - std::exp(-s * 1.5f)) * std::exp(-s * 0.9f);
+HDR redshift(const HDR& c, float g) {
+    if (g <= 0.0f)
+        return {0.0f, 0.0f, 0.0f};
 
-        out_r = rf * std::exp(-s * 2.2f);
-    }
+    auto sampleSpectrum = [&](float lambda) -> float {
+        if (lambda <= 360.0f || lambda >= 720.0f)
+            return 0.0f;
+        if (lambda < 450.0f) {
+            return c.b * ((lambda - 360.0f) / 90.0f);
+        }
+        if (lambda < 540.0f) {
+            float t = (lambda - 450.0f) / 90.0f;
+            return c.b + t * (c.g - c.b);
+        }
+        if (lambda < 630.0f) {
+            float t = (lambda - 540.0f) / 90.0f;
+            return c.g + t * (c.r - c.g);
+        }
+        return c.r * ((720.0f - lambda) / 90.0f);
+    };
 
-    float brightness = std::clamp(1.0f / std::pow(1.0f + z, 1.0f), 0.0f, 3.0f);
+    float r = sampleSpectrum(630.0f * g);
+    float g_ch = sampleSpectrum(540.0f * g);
+    float b = sampleSpectrum(450.0f * g);
 
-    return {static_cast<uint8_t>(
-                std::clamp(out_r * brightness * 255.0f, 0.0f, 255.0f)),
-            static_cast<uint8_t>(
-                std::clamp(out_g * brightness * 255.0f, 0.0f, 255.0f)),
-            static_cast<uint8_t>(
-                std::clamp(out_b * brightness * 255.0f, 0.0f, 255.0f))};
+    // Relativistic beaming
+    float g2 = g * g;
+    float beaming = g2 * g2;
+
+    return {r * beaming, g_ch * beaming, b * beaming};
 }
 
 // After Shakura-Sunyaev
@@ -132,7 +143,7 @@ HDR shadeDisk(double T, double T_ref = 3500.0) {
     float g = std::pow(base.g / 255.0f, 2.2f);
     float b = std::pow(base.b / 255.0f, 2.2f);
 
-    // 2. Stefan-Boltzmann radiance scaling
+    // Stefan-Boltzmann
     float intensity = std::pow(static_cast<float>(T / T_ref), 4.0f);
 
     return {r * intensity, g * intensity, b * intensity};
@@ -154,28 +165,6 @@ inline std::uint8_t linear2sRGBByte(float x, float exposure = 1.3f) {
 RGB hdr2sRGB(const HDR& hdr, float exposure = 1.0f) {
     return {linear2sRGBByte(hdr.r, exposure), linear2sRGBByte(hdr.g, exposure),
             linear2sRGBByte(hdr.b, exposure)};
-}
-
-bool sphere(Vec3 p0, Vec3 p1, Vec3 center, double radius) {
-    Vec3 d = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
-    Vec3 f = {p0.x - center.x, p0.y - center.y, p0.z - center.z};
-
-    double a = d.x * d.x + d.y * d.y + d.z * d.z;
-    if (a == 0.0)
-        return (f.x * f.x + f.y * f.y + f.z * f.z) < radius * radius;
-
-    double b = 2.0 * (f.x * d.x + f.y * d.y + f.z * d.z);
-    double c = (f.x * f.x + f.y * f.y + f.z * f.z) - radius * radius;
-
-    double discriminant = b * b - 4.0 * a * c;
-    if (discriminant < 0.0)
-        return false;
-
-    discriminant = std::sqrt(discriminant);
-    double t1 = (-b - discriminant) / (2.0 * a);
-    double t2 = (-b + discriminant) / (2.0 * a);
-
-    return (t1 >= 0.0 && t1 <= 1.0) || (t2 >= 0.0 && t2 <= 1.0);
 }
 
 float smootherstep(float edge0, float edge1, float x) {
@@ -263,8 +252,22 @@ double accretion_disk_cross(const State& p0, const State& p1,
     return std::sqrt(r2);
 }
 
+inline float srgbByteToLinear(std::uint8_t c) {
+    static const std::array<float, 256> lut = [] {
+        std::array<float, 256> table{};
+        for (int i = 0; i < 256; ++i) {
+            float s = i / 255.0f;
+            table[i] = (s <= 0.04045f) ? (s / 12.92f)
+                                       : std::pow((s + 0.055f) / 1.055f, 2.4f);
+        }
+        return table;
+    }();
+    return lut[c];
+}
+
 // Warning: I gave this task to Gemini Neon, as it didn't interest me enough
-RGBA skybox(const sf::Image& sky, double th, double ph, double roll_deg = 0.0) {
+HDR skybox(const sf::Image& sky, double th, double ph, double roll_deg = 0.0,
+           float intensity = 1.0f) {
     auto [w, h] = sky.getSize();
 
     if (roll_deg != 0.0) {
@@ -321,20 +324,35 @@ RGBA skybox(const sf::Image& sky, double th, double ph, double roll_deg = 0.0) {
     sf::Color c11 = sky.getPixel({px1, py1});
 
     auto lerp_channel = [&](std::uint8_t a, std::uint8_t b, std::uint8_t c,
-                            std::uint8_t d) -> std::uint8_t {
-        double top = a + tx * (b - a);
-        double bot = c + tx * (d - c);
-        return static_cast<std::uint8_t>(top + ty * (bot - top));
+                            std::uint8_t d) -> float {
+        float fa = srgbByteToLinear(a);
+        float fb = srgbByteToLinear(b);
+        float fc = srgbByteToLinear(c);
+        float fd = srgbByteToLinear(d);
+
+        float ftx = static_cast<float>(tx);
+        float fty = static_cast<float>(ty);
+
+        float top = fa + ftx * (fb - fa);
+        float bot = fc + ftx * (fd - fc);
+        return (top + fty * (bot - top)) * intensity;
     };
 
     return {lerp_channel(c00.r, c10.r, c01.r, c11.r),
             lerp_channel(c00.g, c10.g, c01.g, c11.g),
-            lerp_channel(c00.b, c10.b, c01.b, c11.b), 255};
+            lerp_channel(c00.b, c10.b, c01.b, c11.b)};
 }
 
 inline const double distance(State& s) { return std::hypot(s.x, s.y, s.z); }
 
-const sf::Image create_image(std::size_t goon, ImageState& state,
+inline const double getR(double x, double y, double z) {
+    const double a = blackhole::spin;
+    double rho2 = x * x + y * y + z * z;
+    double u = rho2 - a * a;
+    return std::sqrt(0.5 * (u + std::sqrt(u * u + 4.0 * a * a * z * z)));
+}
+
+const sf::Image create_image(std::size_t frame, ImageState& state,
                              const sf::Image& skybox_img, config& cfg) {
     double x_displacement = state.x_d;
     double y_displacement = state.y_d;
@@ -376,6 +394,11 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
                                     blackhole::spin * blackhole::spin);
     const double r_stop = r_plus * 1.01;
 
+    const double r_obs = getR(state.x_d, state.y_d, state.z_d);
+    const double neg_gtt =
+        1 - (2 * blackhole::mass * std::pow(r_obs, 3)) /
+                (std::pow(r_obs, 4) + a * a * state.z_d * state.z_d);
+
 #pragma omp parallel for schedule(dynamic)
     for (std::ptrdiff_t i = 0;
          i < static_cast<std::ptrdiff_t>(particles.size()); ++i) {
@@ -386,6 +409,9 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
         double u = rho2 - a * a;
         double r =
             std::sqrt(0.5 * (u + std::sqrt(u * u + 4.0 * a * a * s.z * s.z)));
+
+        double b_ray = (s.x * s.py - s.y * s.px) / (-s.pt);
+
         for (int lol = 0; lol < 160000; lol++) {
 
             double dt =
@@ -400,7 +426,7 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
                           (u + std::sqrt(u * u + 4.0 * a * a * s.z * s.z)));
 
             if (r <= r_stop) {
-                p.colors.push_back(RGBA{0, 0, 0, 255});
+                p.hdr.push_back(HDR{0, 0, 0});
                 break;
             }
 
@@ -411,19 +437,23 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
 
             if (r >= max_r) {
                 if (cfg.bg == Background::Black) {
-                    p.colors.push_back(RGBA{0, 0, 0, 255});
+                    p.hdr.push_back(HDR{0, 0, 0});
                 } else {
-                    const double dist = distance(s);
-                    const double th = std::acos(s.z / dist);
-                    const double ph = std::atan2(s.y, s.x);
+                    // const double dist = distance(s);
+                    // const double th = std::acos(s.z / dist);
+                    // const double ph = std::atan2(s.y, s.x);
 
-                    RGBA col = skybox(skybox_img, th, ph);
+                    const double dist = distance(s);
+                    const double th = std::acos(s.x / dist);
+                    const double ph = std::atan2(s.y, -s.z);
+
+                    HDR hdr = skybox(skybox_img, th, ph);
                     if (cfg.redshift) {
                         double z = getRedshiftParam(r_cam, 100000.0) - 1;
-                        RGB newRGB = fakeRedshift(col.r, col.g, col.b, z);
-                        p.colors.push_back({newRGB.r, newRGB.g, newRGB.b, 255});
+                        HDR newHDR = redshift(hdr, 1 / (z + 1));
+                        p.hdr.push_back(newHDR);
                     } else {
-                        p.colors.push_back(col);
+                        p.hdr.push_back(hdr);
                     }
                 }
                 break;
@@ -434,40 +464,41 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
                 r_cross < cfg.accretionDiskOuterRadius) {
                 double temp = radialTemp(r_cross, cfg.accretionDiskInnerRadius);
                 // RGB col = kelvinToRGB(temp);
-                HDR diskHDR = shadeDisk(temp);
-                RGB col = hdr2sRGB(diskHDR);
+                // HDR diskHDR = shadeDisk(temp);
+                // RGB col = hdr2sRGB(diskHDR);
 
                 const double ph = std::atan2(s.y, s.x);
 
                 if (cfg.redshift) {
-                    double z = getRedshiftParam(r_cam, r_cross) - 1;
-
-                    RGB newRGB = fakeRedshift(col.r, col.g, col.b, z);
+                    const double g = keplerianRedshiftParam(
+                        r_obs, state.z_d, r_cross, neg_gtt, b_ray);
+                    const double temp_obs = temp * g;
 
                     float alpha =
-                        2.f * 255.0f *
+                        2.0f *
                         diskNoise(noise, r_cross, ph,
-                                  static_cast<float>(goon) / state.frames,
+                                  static_cast<float>(frame) / state.frames,
                                   blackhole::schwarzschildRadius, cfg);
-                    auto a = static_cast<std::uint8_t>(
-                        std::clamp(alpha, 0.0f, 255.0f));
 
-                    p.colors.push_back(RGBA{newRGB.r, newRGB.g, newRGB.b, a});
+                    // std::cout << "alpha = " << alpha << std::endl;
+                    HDR diskHDR = shadeDisk(temp_obs * alpha);
+                    p.hdr.push_back(diskHDR);
                 } else {
                     float alpha =
-                        2.f * 255.0f *
+                        2.0f *
                         diskNoise(noise, r_cross, ph,
-                                  static_cast<float>(goon) / state.frames,
+                                  static_cast<float>(frame) / state.frames,
                                   blackhole::schwarzschildRadius, cfg);
-                    auto a = static_cast<std::uint8_t>(
-                        std::clamp(alpha, 0.0f, 255.0f));
-                    p.colors.push_back({col.r, col.g, col.b, a});
+
+                    HDR diskHDR = shadeDisk(temp * alpha);
+                    p.hdr.push_back(diskHDR);
                 }
+                break;
             }
         }
 
-        if (i % 1000 == 0) {
-            std::cout << goon + 1 << "/" << state.frames << ": "
+        if (i % 10000 == 0) {
+            std::cout << frame + 1 << "/" << state.frames << ": "
                       << static_cast<double>(i) / particles.size() * 100.0
                       << "%" << std::endl;
         }
@@ -476,10 +507,12 @@ const sf::Image create_image(std::size_t goon, ImageState& state,
     for (std::size_t i = 0; i < particles.size(); i++) {
         Particle& p = particles[i];
 
-        RGBA c_sum{0, 0, 0, 0};
-        for (RGBA col : p.colors) {
-            c_sum = c_sum + col;
+        HDR hdr_sum{0, 0, 0};
+        for (HDR hdr : p.hdr) {
+            hdr_sum = hdr;
         }
+
+        RGB c_sum = hdr2sRGB(hdr_sum);
 
         image.setPixel({static_cast<unsigned int>(i / state.height),
                         static_cast<unsigned int>(i % state.height)},

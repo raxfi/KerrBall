@@ -1,16 +1,10 @@
 #include <SFML/Graphics.hpp>
 #include <SFML/System/Vector2.hpp>
-#include <algorithm>
 #include <cmath>
 #include <deque>
-#include <iostream>
 
 #include "constants.hpp"
-
-using globals::c;
-using globals::G;
-
-using blackhole::schwarzschildRadius;
+#include "graphics.hpp"
 
 double get_init_time_vel(double f, double vr, double r, double vt, double t,
                          double vp) {
@@ -40,38 +34,10 @@ State operator*(const State& s, double h) {
             s.pt * h, s.px * h, s.py * h, s.pz * h};
 }
 
-struct RGBA {
-    std::uint8_t r;
-    std::uint8_t g;
-    std::uint8_t b;
-    std::uint8_t a;
-};
-
-RGBA operator+(const RGBA& fg, const RGBA& bg) {
-    float fa = std::clamp(fg.a / 255.0f, 0.0f, 1.0f);
-    float ba = std::clamp(bg.a / 255.0f, 0.0f, 1.0f);
-
-    float outA = fa + ba * (1.0f - fa);
-    if (outA < 1.0e-6f) {
-        return RGBA{0, 0, 0, 0};
-    }
-
-    auto blendChannel = [&](std::uint8_t f, std::uint8_t b) -> std::uint8_t {
-        float val = (f * fa + b * ba * (1.0f - fa)) / outA;
-        return static_cast<std::uint8_t>(
-            std::clamp(std::round(val), 0.0f, 255.0f));
-    };
-
-    return RGBA{blendChannel(fg.r, bg.r), blendChannel(fg.g, bg.g),
-                blendChannel(fg.b, bg.b),
-                static_cast<std::uint8_t>(
-                    std::clamp(std::round(outA * 255.0f), 0.0f, 255.0f))};
-}
-
 struct Particle {
     State s;
     std::deque<sf::Vector2<double>> trail;
-    std::vector<RGBA> colors;
+    std::vector<HDR> hdr;
 };
 
 double evalH(double x, double y, double z, double pt, double px, double py,

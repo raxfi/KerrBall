@@ -4,8 +4,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <deque>
-#include <format>
 #include <iomanip>
 #include <iostream>
 #include <random>
@@ -76,7 +74,7 @@ sf::Image add_label(const sf::Image& img, const sf::Font& font,
 sf::Image add_watermark(
     const sf::Image& img, const sf::Font& font, unsigned int size = 14,
     float margin = 12.f, std::uint8_t alpha = 80,
-    const sf::String& label = "KerrBall v0.1, @raxfi, 2026, MIT License") {
+    const sf::String& label = "KerrBall v0.2, @raxfi, 2026, MIT License") {
     sf::RenderTexture rt(img.getSize());
 
     sf::Texture tex(img);
@@ -99,7 +97,7 @@ sf::Image add_watermark(
     return rt.getTexture().copyToImage();
 }
 
-int video0(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
+int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
     const unsigned int width = cfg.width;
     const unsigned int height = cfg.height;
 
@@ -156,8 +154,10 @@ int video0(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
         double tf =
             time_factor(blackhole::mass, r_raw); // pass r_raw, not dist_rs
 
-        image = add_label(image, font, "a = " + std::to_string(blackhole::spin),
-                          s.height / 20, static_cast<float>(s.height) / 50.f);
+        // image = add_label(image, font, "a = " +
+        // std::to_string(blackhole::spin),
+        //                   s.height / 20, static_cast<float>(s.height)
+        //                   / 50.f);
         image = add_watermark(image, font, s.height / 40,
                               static_cast<float>(s.height) / 60.f);
         fwrite(image.getPixelsPtr(), 1, width * height * 4, ffmpeg);
@@ -183,7 +183,7 @@ int video0(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
     return 0;
 }
 
-int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
+int video1(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
     const unsigned int width = cfg.width;
     const unsigned int height = cfg.height;
 
@@ -229,7 +229,7 @@ int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
     const double wait_s = 0.5;
     const double duration = 5.0;
 
-    const double max_spin = 2; // sicher unter 1.0 (Thorne-Limit)
+    const double max_spin = 0.998;
     const std::size_t wait_frames =
         static_cast<std::size_t>(wait_s * framerate);
     const std::size_t anim_frames =
@@ -239,17 +239,30 @@ int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
     double dt_vid = 1 / framerate;
     for (std::size_t frame = 0; frame < framerate * (wait_s + duration);
          frame++) {
-        ImageState s = {x_displacement, y_displacement, z_displacement,
-                        x_ang_d,        y_ang_d,        z_ang_d,
-                        width,          height,         50,
-                        0.05,           frames};
+
+        if (frame < wait_frames) {
+            blackhole::spin = 0.0;
+        } else if (anim_frames > 0) {
+            double progress = static_cast<double>(frame - wait_frames + 1) /
+                              static_cast<double>(anim_frames);
+            blackhole::spin = std::min(max_spin, progress * max_spin);
+        } else {
+            blackhole::spin = max_spin;
+        }
+
+        ImageState s = {x_displacement,
+                        y_displacement,
+                        z_displacement,
+                        x_ang_d,
+                        y_ang_d,
+                        z_ang_d,
+                        width,
+                        height,
+                        50,
+                        0.05,
+                        static_cast<unsigned int>(wait_frames + anim_frames)};
 
         image = create_image(frame, s, skybox_img, cfg);
-
-        double r_raw = std::hypot(s.x_d, s.y_d, s.z_d);   // in units of M
-        double dist_rs = r_raw / (2.0 * blackhole::mass); // in units of r_s
-        double tf =
-            time_factor(blackhole::mass, r_raw); // pass r_raw, not dist_rs
 
         std::ostringstream label;
         label << "a = " << std::fixed << std::setprecision(2)
@@ -267,12 +280,6 @@ int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
         x_ang_d += vel_rx * dt_vid;
         y_ang_d += vel_ry * dt_vid;
         z_ang_d += vel_rz * dt_vid;
-
-        if (frame >= wait_frames) {
-            double progress = static_cast<double>(frame - wait_frames) /
-                              static_cast<double>(anim_frames);
-            blackhole::spin = std::min(max_spin, progress * max_spin);
-        }
     }
 
 #ifdef _WIN32
@@ -281,8 +288,8 @@ int video(config& cfg, const sf::Image& skybox_img, const sf::Font& font) {
     pclose(ffmpeg);
 #endif
 
-    // std::string rclone_cmd = "rclone copy " + filename + " remote:
-    // --progress"; std::system(rclone_cmd.c_str());
+    std::string rclone_cmd = "rclone copy " + filename + " remote: --progress";
+    std::system(rclone_cmd.c_str());
 
     return 0;
 }

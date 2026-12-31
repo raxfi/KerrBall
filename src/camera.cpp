@@ -101,7 +101,7 @@ std::vector<Particle> perspective_camera(double x, double y, double z,
             double pz = kz + f * K * lz;
 
             State s = {0.0, x, y, z, pt, px, py, pz};
-            particles.push_back({s, {}, std::vector<RGBA>{}});
+            particles.push_back({s, {}, std::vector<HDR>{}});
         }
     }
 

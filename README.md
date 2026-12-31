@@ -2,7 +2,7 @@
 
 This software allows you to render the gravitational lensing as well as a thin accretion disk around a Black Hole using Einstein's General Theory of Relativity and Kerr's derived metric.
 
-![Kerrball Black Hole Render](example_media/blackhole.png)
+![Kerrball Black Hole Render](example_media/blackhole_newest_disk.png)
 
 ## How it works
 

@@ -1,4 +1,4 @@
-# KerrBall: Relativistic Black Hole Raytracer (v0.1)
+# KerrBall: Relativistic Black Hole Raytracer (v0.2)
 
 This software allows you to render the gravitational lensing as well as a thin accretion disk around a Black Hole using Einstein's General Theory of Relativity and Kerr's derived metric.
 
